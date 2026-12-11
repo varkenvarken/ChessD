@@ -13,6 +13,7 @@ bool config_load_json(const char *path, EvalConfig *config) {
     (void)fclose(file);
     if (!ok || memchr(data, '\0', n)) return false;
     data[n] = '\0';
+    /* Keep this order aligned with keys: supported flat JSON values map directly into EvalConfig. */
     int *values[] = {
         &config->piece_values[PIECE_PAWN], &config->piece_values[PIECE_KNIGHT], &config->piece_values[PIECE_BISHOP],
         &config->piece_values[PIECE_ROOK], &config->piece_values[PIECE_QUEEN],

@@ -3,9 +3,11 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* Conventional full material phase: N/B=1, R=2, Q=4 for both sides. */
 enum { MAX_PHASE = 24 };
 
 void eval_default_config(EvalConfig *config) {
+    /* Clear the whole struct so new weights and spare piece slots cannot be indeterminate. */
     memset(config, 0, sizeof(*config));
     config->piece_values[PIECE_PAWN] = 100;
     config->piece_values[PIECE_KNIGHT] = 320;
@@ -36,6 +38,12 @@ static int center_distance(int file, int rank) {
     return abs(2 * file - 7) + abs(2 * rank - 7);
 }
 
+/*
+ * Return small, dimensionless square bonuses. Rank is converted to the
+ * player's forward direction; the caller applies the configurable scale.
+ * The king deliberately prefers shelter in the middlegame and centralization
+ * in the endgame.
+ */
 static int piece_square_value(int piece, int file, int rank, int color, bool endgame) {
     int relative_rank = color == CHESS_WHITE ? rank : 7 - rank;
     int center = 14 - center_distance(file, rank);
@@ -57,6 +65,11 @@ static int piece_square_value(int piece, int file, int rank, int color, bool end
     }
 }
 
+/*
+ * Count destinations reachable before considering check legality. Friendly
+ * occupied squares stop sliders and are excluded; enemy occupied squares are
+ * included as potential captures. This cheap feature is not move generation.
+ */
 static int mobility_count(const Board *board, int square, int piece, int color) {
     static const int knight_steps[8][2] = {{1,2},{2,1},{2,-1},{1,-2},{-1,-2},{-2,-1},{-2,1},{-1,2}};
     int file = square & 7, rank = square >> 3, count = 0;
@@ -85,6 +98,7 @@ static int mobility_count(const Board *board, int square, int piece, int color) 
     return count;
 }
 
+/* A pawn is passed when no opposing pawn can meet it on its file or neighbors. */
 static bool is_passed_pawn(const Board *board, int square, int color) {
     int file = square & 7, rank = square >> 3;
     int enemy_pawn = color == CHESS_WHITE ? -PIECE_PAWN : PIECE_PAWN;
@@ -98,11 +112,17 @@ static bool is_passed_pawn(const Board *board, int square, int color) {
     return true;
 }
 
+/* Return the single king square, or -1 for an invalid/incomplete board. */
 static int king_square(const Board *board, int color) {
     uint64_t king = board->pieces[color][PIECE_KING];
     return king ? __builtin_ctzll(king) : -1;
 }
 
+/*
+ * Approximate shelter by counting friendly pawns immediately ahead of the
+ * king, then subtract attacked neighboring squares. The taper later reduces
+ * this middlegame-specific heuristic as major/minor pieces disappear.
+ */
 static int king_safety_value(const Board *board, int color) {
     int square = king_square(board, color);
     if (square < 0) return 0;
@@ -123,6 +143,12 @@ static int king_safety_value(const Board *board, int color) {
     return shield * 3 - attacked_neighbors;
 }
 
+/*
+ * Accumulate signed white-minus-black scores in separate middlegame and
+ * endgame lanes. Doubled/isolated penalties, bishop pair, and mobility are
+ * phase-independent; passed pawns, material, PST, and king safety can vary by
+ * lane. Convert to side-to-move perspective only after the two scores blend.
+ */
 int eval_position(const Board *board, const EvalConfig *config) {
     int middlegame = 0, endgame = 0, phase = 0;
     for (int color = CHESS_WHITE; color <= CHESS_BLACK; ++color) {
@@ -134,6 +160,7 @@ int eval_position(const Board *board, const EvalConfig *config) {
                 int square = __builtin_ctzll(bits);
                 bits &= bits - 1;
                 int file = square & 7, rank = square >> 3;
+                /* Keep two score lanes so material and king placement can change with phase. */
                 middlegame += sign * (config->piece_values[piece] +
                     config->piece_square_weight * piece_square_value(piece, file, rank, color, false));
                 endgame += sign * (config->endgame_piece_values[piece] +
@@ -150,6 +177,7 @@ int eval_position(const Board *board, const EvalConfig *config) {
                     int relative_rank = color == CHESS_WHITE ? rank : 7 - rank;
                     int advance = relative_rank - 1;
                     int bonus = config->passed_pawn_bonus * advance * advance;
+                    /* Passed pawns become more valuable nearer promotion and in the endgame. */
                     middlegame += sign * bonus / 2;
                     endgame += sign * bonus;
                 }
@@ -159,6 +187,7 @@ int eval_position(const Board *board, const EvalConfig *config) {
             middlegame += sign * config->bishop_pair_bonus;
             endgame += sign * config->bishop_pair_bonus;
         }
+        /* Shield/exposure matters primarily in the middlegame, not bare-king endings. */
         middlegame += sign * config->king_safety_weight * king_safety_value(board, color);
         for (int file = 0; file < 8; ++file) {
             int pawns = 0;
@@ -184,7 +213,9 @@ int eval_position(const Board *board, const EvalConfig *config) {
             }
         }
     }
+    /* Phase is clamped because promoted or nonstandard FEN material can exceed the normal maximum. */
     if (phase > MAX_PHASE) phase = MAX_PHASE;
+    /* Full phase selects middlegame, zero selects endgame, and intermediate scores blend linearly. */
     int score = (middlegame * phase + endgame * (MAX_PHASE - phase)) / MAX_PHASE;
     return board->side_to_move == CHESS_WHITE ? score : -score;
 }
