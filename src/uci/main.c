@@ -199,6 +199,32 @@ int main(int argc, char **argv) {
             if (!parse_cli_number(argv[++i], &eval.piece_values[PIECE_ROOK])) return EXIT_FAILURE;
         } else if (strcmp(argv[i], "--queen-value") == 0 && i + 1 < argc) {
             if (!parse_cli_number(argv[++i], &eval.piece_values[PIECE_QUEEN])) return EXIT_FAILURE;
+        } else if (strcmp(argv[i], "--endgame-pawn-value") == 0 && i + 1 < argc) {
+            if (!parse_cli_number(argv[++i], &eval.endgame_piece_values[PIECE_PAWN])) return EXIT_FAILURE;
+        } else if (strcmp(argv[i], "--endgame-knight-value") == 0 && i + 1 < argc) {
+            if (!parse_cli_number(argv[++i], &eval.endgame_piece_values[PIECE_KNIGHT])) return EXIT_FAILURE;
+        } else if (strcmp(argv[i], "--endgame-bishop-value") == 0 && i + 1 < argc) {
+            if (!parse_cli_number(argv[++i], &eval.endgame_piece_values[PIECE_BISHOP])) return EXIT_FAILURE;
+        } else if (strcmp(argv[i], "--endgame-rook-value") == 0 && i + 1 < argc) {
+            if (!parse_cli_number(argv[++i], &eval.endgame_piece_values[PIECE_ROOK])) return EXIT_FAILURE;
+        } else if (strcmp(argv[i], "--endgame-queen-value") == 0 && i + 1 < argc) {
+            if (!parse_cli_number(argv[++i], &eval.endgame_piece_values[PIECE_QUEEN])) return EXIT_FAILURE;
+        } else if (strcmp(argv[i], "--passed-pawn-bonus") == 0 && i + 1 < argc) {
+            if (!parse_cli_number(argv[++i], &eval.passed_pawn_bonus)) return EXIT_FAILURE;
+        } else if (strcmp(argv[i], "--mobility-weight") == 0 && i + 1 < argc) {
+            if (!parse_cli_number(argv[++i], &eval.mobility_weight)) return EXIT_FAILURE;
+        } else if (strcmp(argv[i], "--piece-square-weight") == 0 && i + 1 < argc) {
+            if (!parse_cli_number(argv[++i], &eval.piece_square_weight)) return EXIT_FAILURE;
+        } else if (strcmp(argv[i], "--king-safety-weight") == 0 && i + 1 < argc) {
+            if (!parse_cli_number(argv[++i], &eval.king_safety_weight)) return EXIT_FAILURE;
+        } else if (strcmp(argv[i], "--phase-knight") == 0 && i + 1 < argc) {
+            if (!parse_cli_number(argv[++i], &eval.phase_piece_weights[PIECE_KNIGHT])) return EXIT_FAILURE;
+        } else if (strcmp(argv[i], "--phase-bishop") == 0 && i + 1 < argc) {
+            if (!parse_cli_number(argv[++i], &eval.phase_piece_weights[PIECE_BISHOP])) return EXIT_FAILURE;
+        } else if (strcmp(argv[i], "--phase-rook") == 0 && i + 1 < argc) {
+            if (!parse_cli_number(argv[++i], &eval.phase_piece_weights[PIECE_ROOK])) return EXIT_FAILURE;
+        } else if (strcmp(argv[i], "--phase-queen") == 0 && i + 1 < argc) {
+            if (!parse_cli_number(argv[++i], &eval.phase_piece_weights[PIECE_QUEEN])) return EXIT_FAILURE;
         }
     }
     Board board;
@@ -210,10 +236,19 @@ int main(int argc, char **argv) {
         (void)sscanf(line, "%63s", command);
         if (strcmp(command, "uci") == 0) {
             printf("id name ChessD\nid author varkenvarken\noption name BookFile type string default\n"
-                   "info string eval pawn=%d knight=%d bishop=%d rook=%d queen=%d doubled=%d isolated=%d bishop_pair=%d\nuciok\n",
+                   "info string eval pawn=%d knight=%d bishop=%d rook=%d queen=%d doubled=%d isolated=%d bishop_pair=%d\n",
                    eval.piece_values[PIECE_PAWN], eval.piece_values[PIECE_KNIGHT], eval.piece_values[PIECE_BISHOP],
                    eval.piece_values[PIECE_ROOK], eval.piece_values[PIECE_QUEEN], eval.doubled_pawn_penalty,
                    eval.isolated_pawn_penalty, eval.bishop_pair_bonus);
+            printf("info string eval features passed=%d mobility=%d piece_square=%d king_safety=%d\n",
+                   eval.passed_pawn_bonus, eval.mobility_weight, eval.piece_square_weight, eval.king_safety_weight);
+            printf("info string eval endgame pawn=%d knight=%d bishop=%d rook=%d queen=%d phase=%d,%d,%d,%d\n",
+                   eval.endgame_piece_values[PIECE_PAWN], eval.endgame_piece_values[PIECE_KNIGHT],
+                   eval.endgame_piece_values[PIECE_BISHOP], eval.endgame_piece_values[PIECE_ROOK],
+                   eval.endgame_piece_values[PIECE_QUEEN], eval.phase_piece_weights[PIECE_KNIGHT],
+                   eval.phase_piece_weights[PIECE_BISHOP], eval.phase_piece_weights[PIECE_ROOK],
+                   eval.phase_piece_weights[PIECE_QUEEN]);
+            puts("uciok");
         } else if (strcmp(command, "isready") == 0) puts("readyok");
         else if (strcmp(command, "position") == 0) {
             stop_worker();

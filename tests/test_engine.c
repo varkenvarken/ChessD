@@ -69,10 +69,74 @@ static void test_configuration(void) {
     assert(eval.bishop_pair_bonus == 41);
     file = fopen("/tmp/chessd-test-config.json", "w");
     assert(file);
+    assert(fputs("{\"passed_pawn_bonus\": 7, \"endgame_knight\": 410, \"phase_queen\": 3}", file) >= 0);
+    assert(fclose(file) == 0);
+    assert(config_load_json("/tmp/chessd-test-config.json", &eval));
+    assert(eval.passed_pawn_bonus == 7);
+    assert(eval.endgame_piece_values[PIECE_KNIGHT] == 410);
+    assert(eval.phase_piece_weights[PIECE_QUEEN] == 3);
+    file = fopen("/tmp/chessd-test-config.json", "w");
+    assert(file);
     assert(fputs("{\"pawn\": 01}", file) >= 0);
     assert(fclose(file) == 0);
     assert(!config_load_json("/tmp/chessd-test-config.json", &eval));
     (void)remove("/tmp/chessd-test-config.json");
+}
+
+static void disable_evaluation_features(EvalConfig *eval) {
+    for (int piece = PIECE_PAWN; piece <= PIECE_KING; ++piece) {
+        eval->piece_values[piece] = 0;
+        eval->endgame_piece_values[piece] = 0;
+    }
+    eval->doubled_pawn_penalty = 0;
+    eval->isolated_pawn_penalty = 0;
+    eval->bishop_pair_bonus = 0;
+    eval->passed_pawn_bonus = 0;
+    eval->mobility_weight = 0;
+    eval->piece_square_weight = 0;
+    eval->king_safety_weight = 0;
+}
+
+static void test_evaluation_features(void) {
+    Board board;
+    EvalConfig eval;
+    eval_default_config(&eval);
+    disable_evaluation_features(&eval);
+
+    eval.piece_square_weight = 1;
+    assert(chess_parse_fen(&board, "7k/8/8/8/8/8/8/1N2K3 w - - 0 1"));
+    int knight_edge = eval_position(&board, &eval);
+    assert(chess_parse_fen(&board, "7k/8/8/8/3N4/8/8/4K3 w - - 0 1"));
+    int knight_center = eval_position(&board, &eval);
+    assert(knight_center > knight_edge);
+
+    eval.piece_square_weight = 0;
+    eval.mobility_weight = 1;
+    assert(chess_parse_fen(&board, "7k/8/8/8/8/8/8/1N2K3 w - - 0 1"));
+    int edge_mobility = eval_position(&board, &eval);
+    assert(chess_parse_fen(&board, "7k/8/8/8/3N4/8/8/4K3 w - - 0 1"));
+    assert(eval_position(&board, &eval) > edge_mobility);
+
+    eval.mobility_weight = 0;
+    eval.passed_pawn_bonus = 2;
+    assert(chess_parse_fen(&board, "7k/8/8/8/8/8/4P3/K7 w - - 0 1"));
+    int pawn_start = eval_position(&board, &eval);
+    assert(chess_parse_fen(&board, "7k/8/4P3/8/8/8/8/K7 w - - 0 1"));
+    assert(eval_position(&board, &eval) > pawn_start);
+
+    eval.passed_pawn_bonus = 0;
+    eval.king_safety_weight = 10;
+    assert(chess_parse_fen(&board, "r5k1/8/8/8/8/8/5PPP/6K1 w - - 0 1"));
+    int shielded = eval_position(&board, &eval);
+    assert(chess_parse_fen(&board, "r5k1/8/8/8/8/8/8/6K1 w - - 0 1"));
+    assert(shielded > eval_position(&board, &eval));
+
+    eval.king_safety_weight = 0;
+    eval.piece_values[PIECE_KNIGHT] = 100;
+    eval.endgame_piece_values[PIECE_KNIGHT] = 500;
+    assert(chess_parse_fen(&board, "7k/8/8/8/8/8/8/1N2K3 w - - 0 1"));
+    int tapered = eval_position(&board, &eval);
+    assert(tapered >= 480 && tapered <= 490);
 }
 
 static void test_castling_attacks(void) {
@@ -182,6 +246,7 @@ int main(void) {
     test_state_restore();
     test_fen_and_eval();
     test_configuration();
+    test_evaluation_features();
     test_castling_attacks();
     test_en_passant();
     test_search_and_book();

@@ -36,7 +36,11 @@ while a search is running.
 
 An optional flat JSON object overrides these evaluation values: `pawn`,
 `knight`, `bishop`, `rook`, `queen`, `doubled_pawn_penalty`,
-`isolated_pawn_penalty`, and `bishop_pair_bonus`. CLI evaluation flags take
+`isolated_pawn_penalty`, `bishop_pair_bonus`, `passed_pawn_bonus`,
+`mobility_weight`, `piece_square_weight`, and `king_safety_weight`.
+Phase-dependent values can be tuned with `endgame_pawn`, `endgame_knight`,
+`endgame_bishop`, `endgame_rook`, `endgame_queen`, and `phase_knight`,
+`phase_bishop`, `phase_rook`, `phase_queen`. CLI evaluation flags take
 precedence over JSON:
 
 ```sh
@@ -49,22 +53,32 @@ cat > engine.json <<'JSON'
   "queen": 900,
   "doubled_pawn_penalty": 12,
   "isolated_pawn_penalty": 10,
-  "bishop_pair_bonus": 30
+  "bishop_pair_bonus": 30,
+  "passed_pawn_bonus": 2,
+  "mobility_weight": 2,
+  "piece_square_weight": 4,
+  "king_safety_weight": 8
 }
 JSON
 ./chessd --config engine.json --bishop-pair-bonus 40 \
-  --doubled-pawn-penalty 14 --isolated-pawn-penalty 11
+  --doubled-pawn-penalty 14 --isolated-pawn-penalty 11 \
+  --passed-pawn-bonus 3 --mobility-weight 2
 ```
 
 Piece values can also be overridden with `--pawn-value`, `--knight-value`,
 `--bishop-value`, `--rook-value`, and `--queen-value`.
+Corresponding `--endgame-*-value` options adjust phase-specific material,
+and `--piece-square-weight`, `--passed-pawn-bonus`, `--mobility-weight`, and
+`--king-safety-weight` tune the positional features. Phase contributions can
+be adjusted with `--phase-knight`, `--phase-bishop`, `--phase-rook`, and
+`--phase-queen`.
 
 Search recognizes threefold repetitions from the supplied move history,
 claimable fifty-move positions, stalemate, and insufficient material.
-Evaluation is deterministic and currently combines material, doubled and
-isolated pawn penalties, and the bishop-pair bonus. Search uses iterative
-deepening, alpha-beta pruning, a transposition table, and reports a principal
-variation in UCI `info` lines.
+Evaluation is deterministic and combines phase-tapered material and piece-
+square terms with pawn structure, passed pawns, bishop pair, piece mobility,
+and king safety. Search uses iterative deepening, alpha-beta pruning, a
+transposition table, and reports a principal variation in UCI `info` lines.
 
 The EPD book can be supplied with `--book openings.epd`, or at runtime with
 `setoption name BookFile value openings.epd`. Records are matched by the first

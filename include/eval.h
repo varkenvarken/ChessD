@@ -5,9 +5,15 @@
 
 typedef struct {
     int piece_values[7];
+    int endgame_piece_values[7];
+    int phase_piece_weights[7];
     int doubled_pawn_penalty;
     int isolated_pawn_penalty;
     int bishop_pair_bonus;
+    int passed_pawn_bonus;
+    int mobility_weight;
+    int piece_square_weight;
+    int king_safety_weight;
 } EvalConfig;
 
 /* Initializes sensible centipawn values and pawn-structure weights. */
