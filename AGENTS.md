@@ -1,4 +1,4 @@
-# ChessC agent instructions
+# ChessD agent instructions
 
 ## Project
 
