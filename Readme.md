@@ -1,5 +1,8 @@
 # ChessD
 
+[![Tests](https://github.com/varkenvarken/ChessD/actions/workflows/coverage.yml/badge.svg)](https://github.com/varkenvarken/ChessD/actions/workflows/coverage.yml)
+![Coverage](https://img.shields.io/badge/coverage-85%25-brightgreen)
+
 ChessD is a C11 UCI chess engine for 64-bit Linux. The source separates the
 board/search core (`src/engine/`) from the protocol and opening-book I/O
 (`src/uci/`). Squares use rank-major indexing: `a1` is bit/square 0 and `h8`
@@ -10,10 +13,13 @@ is 63.
 ```sh
 make
 make test
+make coverage
 ```
 
 The executable is `./chessd`. Build with GCC or Clang using the repository's
-C11 warning flags. `make clean` removes generated binaries.
+C11 warning flags. `make coverage` records line coverage for the engine and
+runs the same engine and UCI smoke tests. `make clean` removes generated
+binaries and coverage artifacts.
 
 ## UCI
 

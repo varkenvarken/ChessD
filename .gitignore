@@ -37,6 +37,10 @@
 *.hex
 chessd
 test_engine
+chessd_coverage
+test_engine_coverage
+/build/coverage/
+coverage-summary.json
 
 # Debug files
 *.dSYM/
