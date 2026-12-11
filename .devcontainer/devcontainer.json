@@ -1,0 +1,12 @@
+{
+  "name": "ChessD (Ubuntu 26.04)",
+  "build": {
+    "dockerfile": "Dockerfile"
+  },
+  "runArgs": [
+    "--cap-add=PERFMON",
+    "--cap-add=SYS_PTRACE",
+    "--security-opt=seccomp=unconfined"
+  ],
+  "remoteUser": "root"
+}
