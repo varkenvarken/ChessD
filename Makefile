@@ -68,6 +68,7 @@ test: build/chessd build/test_engine build/test_uci_protocol
 	./build/test_engine
 	./build/test_uci_protocol
 	python3 tests/test_benchmark.py
+	python3 tests/test_rating.py
 	printf 'uci\nisready\nposition startpos\ngo depth 1\nquit\n' | ./build/chessd | grep -q 'bestmove '
 
 ROUNDS ?= 500
