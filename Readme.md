@@ -21,6 +21,12 @@ C11 warning flags. `make coverage` records line coverage for the engine and
 runs the same engine and UCI smoke tests. `make clean` removes generated
 binaries and coverage artifacts.
 
+To profile a fixed-depth start-position search with Linux `perf`, run
+`make benchmark`. This builds an optimized, symbolized executable with frame
+pointers and records samples in `build/perf.data`; inspect them with
+`perf report -i build/perf.data`. Set `BENCHMARK_DEPTH` or `PERF_DATA` to
+override the defaults.
+
 ## UCI
 
 Run `./chessd` and send standard UCI commands, for example:

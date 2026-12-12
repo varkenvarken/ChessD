@@ -7,8 +7,12 @@ ENGINE = src/engine/chess.c src/engine/eval.c src/engine/search.c
 BOOK = src/uci/book_epd.c
 CONFIG = src/uci/config.c
 GCOVR = gcovr
+PERF ?= perf
+PERF_DATA ?= build/perf.data
+BENCHMARK_DEPTH ?= 7
+BENCHMARK_CFLAGS ?= $(CFLAGS) -fno-omit-frame-pointer
 
-.PHONY: all clean test coverage
+.PHONY: all clean test coverage benchmark
 
 all: build/chessd
 
@@ -22,6 +26,13 @@ build/test_engine: $(ENGINE) $(BOOK) $(CONFIG) tests/test_engine.c
 
 build/test_uci_protocol: tests/test_uci_protocol.c build/chessd
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $< -o $@
+
+build/chessd_benchmark: $(ENGINE) $(BOOK) $(CONFIG) src/uci/main.c
+	mkdir -p build
+	$(CC) $(CPPFLAGS) $(BENCHMARK_CFLAGS) $(WARNINGS) $^ -o $@ $(LDLIBS)
+
+benchmark: build/chessd_benchmark
+	./scripts/record_perf_benchmark.sh "$(PERF)" "$<" "$(PERF_DATA)" "$(BENCHMARK_DEPTH)"
 
 coverage:
 	$(MAKE) build/chessd_coverage build/test_engine_coverage
@@ -68,4 +79,4 @@ clean:
 	rm -rf gcovr/*
 
 realclean: clean
-	rm -f build/chessd
+	rm -f build/chessd build/chessd_benchmark

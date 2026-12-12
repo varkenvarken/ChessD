@@ -39,6 +39,9 @@ test_engine
 chessd_coverage
 test_engine_coverage
 /build/coverage/
+build/chessd_benchmark
+build/perf.data
+build/perf.data.old
 coverage-summary.json
 
 # Debug files
