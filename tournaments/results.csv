@@ -1,3 +1,2 @@
 timestamp,tournament_type,engine_a,engine_b,relative_elo,elo_error,nodes,depth,time_control,wins,losses,draws
-"20261212-12:34:35","reference","20261212-12:18:33-8ebfa77-chessd","stockfish-elo-1550",nan,nan,,,"40/10",0,0,0
-"20261212-12:42:10","reference","20261212-12:18:33-8ebfa77-chessd","stockfish-elo-1550",nan,nan,,,"40/10",0,0,0
+"20261212-12:46:50","reference","20261212-12:45:14-4469d87-chessd","stockfish-elo-1550",-22.3,21.3,,,"40/10",455,519,26
