@@ -115,7 +115,7 @@ static bool is_passed_pawn(const Board *board, int square, int color) {
 /* Return the single king square, or -1 for an invalid/incomplete board. */
 static int king_square(const Board *board, int color) {
     uint64_t king = board->pieces[color][PIECE_KING];
-    return king ? __builtin_ctzll(king) : -1;
+    return king ? chess_lsb_index(king) : -1;
 }
 
 /*
@@ -157,7 +157,7 @@ int eval_position(const Board *board, const EvalConfig *config) {
         for (int piece = PIECE_PAWN; piece <= PIECE_KING; ++piece) {
             uint64_t bits = board->pieces[color][piece];
             while (bits) {
-                int square = __builtin_ctzll(bits);
+                int square = chess_lsb_index(bits);
                 bits &= bits - 1;
                 int file = square & 7, rank = square >> 3;
                 /* Keep two score lanes so material and king placement can change with phase. */

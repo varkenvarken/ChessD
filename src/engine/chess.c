@@ -20,9 +20,10 @@ static uint64_t random_next(uint64_t *state) {
 static void init_zobrist(void) {
     if (zobrist_ready) return;
     uint64_t seed = UINT64_C(0x9e3779b97f4a7c15);
-    for (int c = 0; c < 2; ++c)
-        for (int p = 1; p <= 6; ++p)
-            for (int s = 0; s < 64; ++s) zobrist_piece[c][p][s] = random_next(&seed);
+    for (int color = 0; color < 2; ++color)
+        for (int piece_type = 1; piece_type <= 6; ++piece_type)
+            for (int square = 0; square < 64; ++square)
+                zobrist_piece[color][piece_type][square] = random_next(&seed);
     for (int i = 0; i < 16; ++i) zobrist_castle[i] = random_next(&seed);
     for (int i = 0; i < 8; ++i) zobrist_ep[i] = random_next(&seed);
     zobrist_side = random_next(&seed);
@@ -32,21 +33,26 @@ static void init_zobrist(void) {
 static int color_of(int8_t piece) { return piece > 0 ? CHESS_WHITE : CHESS_BLACK; }
 static int type_of(int8_t piece) { return piece < 0 ? -piece : piece; }
 
-void chess_rebuild(Board *board) {
+void chess_recompute_derived_state(Board *board) {
+    if (!board) return;
     memset(board->pieces, 0, sizeof(board->pieces));
-    for (int s = 0; s < 64; ++s) {
-        int8_t piece = board->squares[s];
-        if (piece) board->pieces[color_of(piece)][type_of(piece)] |= UINT64_C(1) << s;
+    for (int square = 0; square < 64; ++square) {
+        int8_t piece = board->squares[square];
+        if (piece) board->pieces[color_of(piece)][type_of(piece)] |= UINT64_C(1) << square;
     }
     init_zobrist();
     uint64_t hash = zobrist_castle[board->castling];
-    for (int s = 0; s < 64; ++s) {
-        int8_t piece = board->squares[s];
-        if (piece) hash ^= zobrist_piece[color_of(piece)][type_of(piece)][s];
+    for (int square = 0; square < 64; ++square) {
+        int8_t piece = board->squares[square];
+        if (piece) hash ^= zobrist_piece[color_of(piece)][type_of(piece)][square];
     }
     if (board->ep_square >= 0) hash ^= zobrist_ep[board->ep_square & 7];
     if (board->side_to_move == CHESS_BLACK) hash ^= zobrist_side;
     board->hash = hash;
+}
+
+void chess_rebuild(Board *board) {
+    chess_recompute_derived_state(board);
 }
 
 void chess_start_position(Board *board) {
@@ -136,7 +142,7 @@ bool chess_parse_fen(Board *board, const char *fen) {
         if (parsed.squares[s] == -PIECE_KING) ++kings[CHESS_BLACK];
     }
     if (kings[0] != 1 || kings[1] != 1) return false;
-    chess_rebuild(&parsed);
+    chess_recompute_derived_state(&parsed);
     parsed.history[0] = parsed.hash;
     parsed.history_count = 1;
     parsed.history_head = 1;
@@ -144,36 +150,52 @@ bool chess_parse_fen(Board *board, const char *fen) {
     return true;
 }
 
-void chess_write_fen(const Board *board, char *out, size_t capacity) {
+bool chess_write_fen(const Board *board, char *out, size_t capacity) {
+    if (!board || !out || !capacity) return false;
+    if (capacity < 2) return false;
     size_t used = 0;
-    if (!capacity) return;
+#define FEN_APPEND_CHAR(character) do { \
+        if (used + 1 >= capacity) return false; \
+        out[used++] = (character); \
+    } while (0)
+#define FEN_APPEND_FORMAT(...) do { \
+        int written = snprintf(out + used, capacity - used, __VA_ARGS__); \
+        if (written < 0 || (size_t)written >= capacity - used) return false; \
+        used += (size_t)written; \
+    } while (0)
     for (int rank = 7; rank >= 0; --rank) {
         int empty = 0;
         for (int file = 0; file < 8; ++file) {
             int8_t piece = board->squares[rank * 8 + file];
             if (!piece) { ++empty; continue; }
-            if (empty) { int n = snprintf(out + used, capacity - used, "%d", empty); if (n > 0) used += (size_t)n; empty = 0; }
+            if (empty) { FEN_APPEND_FORMAT("%d", empty); empty = 0; }
             static const char chars[] = " pnbrqk";
             char c = chars[type_of(piece)];
             if (piece < 0) c = (char)tolower((unsigned char)c);
-            if (used + 1 < capacity) out[used++] = c;
+            FEN_APPEND_CHAR(c);
         }
-        if (empty && used + 1 < capacity) out[used++] = (char)('0' + empty);
-        if (rank && used + 1 < capacity) out[used++] = '/';
+        if (empty) FEN_APPEND_CHAR((char)('0' + empty));
+        if (rank) FEN_APPEND_CHAR('/');
     }
-    int n = snprintf(out + used, capacity - used, " %c ", board->side_to_move ? 'b' : 'w');
-    if (n > 0) used += (size_t)n;
-    if (board->castling == 0) { if (used + 1 < capacity) out[used++] = '-'; }
+    FEN_APPEND_FORMAT(" %c ", board->side_to_move ? 'b' : 'w');
+    if (board->castling == 0) FEN_APPEND_CHAR('-');
     else {
-        if (board->castling & CASTLE_WHITE_KING && used + 1 < capacity) out[used++] = 'K';
-        if (board->castling & CASTLE_WHITE_QUEEN && used + 1 < capacity) out[used++] = 'Q';
-        if (board->castling & CASTLE_BLACK_KING && used + 1 < capacity) out[used++] = 'k';
-        if (board->castling & CASTLE_BLACK_QUEEN && used + 1 < capacity) out[used++] = 'q';
+        if (board->castling & CASTLE_WHITE_KING) FEN_APPEND_CHAR('K');
+        if (board->castling & CASTLE_WHITE_QUEEN) FEN_APPEND_CHAR('Q');
+        if (board->castling & CASTLE_BLACK_KING) FEN_APPEND_CHAR('k');
+        if (board->castling & CASTLE_BLACK_QUEEN) FEN_APPEND_CHAR('q');
     }
-    if (used + 1 < capacity) out[used++] = ' ';
-    if (board->ep_square < 0) { if (used + 1 < capacity) out[used++] = '-'; }
-    else if (used + 2 < capacity) { out[used++] = (char)('a' + (board->ep_square & 7)); out[used++] = (char)('1' + (board->ep_square >> 3)); }
-    (void)snprintf(out + used, capacity - used, " %u %u", board->halfmove_clock, board->fullmove_number);
+    FEN_APPEND_CHAR(' ');
+    if (board->ep_square < 0) FEN_APPEND_CHAR('-');
+    else {
+        FEN_APPEND_CHAR((char)('a' + (board->ep_square & 7)));
+        FEN_APPEND_CHAR((char)('1' + (board->ep_square >> 3)));
+    }
+    FEN_APPEND_FORMAT(" %u %u", board->halfmove_clock, board->fullmove_number);
+    out[used] = '\0';
+#undef FEN_APPEND_FORMAT
+#undef FEN_APPEND_CHAR
+    return true;
 }
 
 bool chess_square_attacked(const Board *board, int square, int by_side) {
@@ -213,8 +235,7 @@ bool chess_square_attacked(const Board *board, int square, int by_side) {
 bool chess_in_check(const Board *board, int side) {
     uint64_t kings = board->pieces[side][PIECE_KING];
     if (!kings) return true;
-    int square = 0;
-    while (!(kings & (UINT64_C(1) << square))) ++square;
+    int square = chess_lsb_index(kings);
     return chess_square_attacked(board, square, 1 - side);
 }
 
@@ -255,7 +276,7 @@ void chess_make(Board *board, Move move, Undo *undo) {
     else if (board->halfmove_clock < UINT16_MAX) ++board->halfmove_clock;
     if (board->side_to_move == CHESS_BLACK && board->fullmove_number < UINT16_MAX) ++board->fullmove_number;
     board->side_to_move = 1 - board->side_to_move;
-    chess_rebuild(board);
+    chess_recompute_derived_state(board);
     board->history[board->history_head] = board->hash;
     board->history_head = (uint16_t)((board->history_head + 1) % CHESS_HISTORY_CAPACITY);
     if (board->history_count < CHESS_HISTORY_CAPACITY) ++board->history_count;
@@ -281,7 +302,7 @@ void chess_unmake(Board *board, Move move, const Undo *undo) {
     board->history[undo->history_head] = undo->overwritten_history;
     board->history_count = undo->history_count;
     board->history_head = undo->history_head;
-    chess_rebuild(board);
+    chess_recompute_derived_state(board);
 }
 
 static void push(MoveList *list, int from, int to, int promotion, int flags) {
@@ -289,81 +310,135 @@ static void push(MoveList *list, int from, int to, int promotion, int flags) {
         list->moves[list->count++] = (Move){(uint8_t)from, (uint8_t)to, (uint8_t)promotion, (uint8_t)flags};
 }
 
+static void generate_pawn_moves(const Board *board, MoveList *list, int from, int side) {
+    int rank = from >> 3;
+    int file = from & 7;
+    int step = side == CHESS_WHITE ? 8 : -8;
+    int start_rank = side == CHESS_WHITE ? 1 : 6;
+    int promotion_rank = side == CHESS_WHITE ? 7 : 0;
+    int one_step = from + step;
+
+    if (one_step >= 0 && one_step < 64 && !board->squares[one_step]) {
+        if ((one_step >> 3) == promotion_rank) {
+            for (int promotion = PIECE_QUEEN; promotion >= PIECE_KNIGHT; --promotion)
+                push(list, from, one_step, promotion, 0);
+        } else {
+            push(list, from, one_step, 0, 0);
+            int two_steps = from + step * 2;
+            if (rank == start_rank && !board->squares[two_steps])
+                push(list, from, two_steps, 0, MOVE_PAWN_DOUBLE);
+        }
+    }
+
+    for (int file_delta = -1; file_delta <= 1; file_delta += 2) {
+        int destination_file = file + file_delta;
+        int destination = from + step + file_delta;
+        if (destination_file < 0 || destination_file > 7 || destination < 0 || destination >= 64) continue;
+        int8_t captured = board->squares[destination];
+        if (captured && color_of(captured) != side) {
+            if ((destination >> 3) == promotion_rank) {
+                for (int promotion = PIECE_QUEEN; promotion >= PIECE_KNIGHT; --promotion)
+                    push(list, from, destination, promotion, MOVE_CAPTURE);
+            } else {
+                push(list, from, destination, 0, MOVE_CAPTURE);
+            }
+        } else if (destination == board->ep_square) {
+            push(list, from, destination, 0, MOVE_EN_PASSANT | MOVE_CAPTURE);
+        }
+    }
+}
+
+static void generate_leaper_moves(const Board *board, MoveList *list, int from, int piece_type, int side) {
+    static const int knight_offsets[8][2] = {{1,2},{2,1},{2,-1},{1,-2},{-1,-2},{-2,-1},{-2,1},{-1,2}};
+    static const int king_offsets[8][2] = {{1,0},{1,1},{0,1},{-1,1},{-1,0},{-1,-1},{0,-1},{1,-1}};
+    const int (*offsets)[2] = piece_type == PIECE_KNIGHT ? knight_offsets : king_offsets;
+    int file = from & 7;
+    int rank = from >> 3;
+    for (int i = 0; i < 8; ++i) {
+        int destination_file = file + offsets[i][0];
+        int destination_rank = rank + offsets[i][1];
+        if (destination_file < 0 || destination_file > 7 ||
+            destination_rank < 0 || destination_rank > 7) continue;
+        int destination = destination_rank * 8 + destination_file;
+        int8_t occupant = board->squares[destination];
+        if (!occupant || color_of(occupant) != side)
+            push(list, from, destination, 0, occupant ? MOVE_CAPTURE : 0);
+    }
+}
+
+static void generate_slider_moves(const Board *board, MoveList *list, int from, int piece_type, int side) {
+    int file = from & 7;
+    int rank = from >> 3;
+    for (int file_delta = -1; file_delta <= 1; ++file_delta) {
+        for (int rank_delta = -1; rank_delta <= 1; ++rank_delta) {
+            if (!file_delta && !rank_delta) continue;
+            bool diagonal = file_delta != 0 && rank_delta != 0;
+            if (piece_type == PIECE_BISHOP && !diagonal) continue;
+            if (piece_type == PIECE_ROOK && diagonal) continue;
+            int destination_file = file + file_delta;
+            int destination_rank = rank + rank_delta;
+            while (destination_file >= 0 && destination_file < 8 &&
+                   destination_rank >= 0 && destination_rank < 8) {
+                int destination = destination_rank * 8 + destination_file;
+                int8_t occupant = board->squares[destination];
+                if (!occupant) {
+                    push(list, from, destination, 0, 0);
+                } else {
+                    if (color_of(occupant) != side)
+                        push(list, from, destination, 0, MOVE_CAPTURE);
+                    break;
+                }
+                destination_file += file_delta;
+                destination_rank += rank_delta;
+            }
+        }
+    }
+}
+
+static void generate_castling_moves(const Board *board, MoveList *list, int from, int side) {
+    if (chess_in_check(board, side)) return;
+    if (side == CHESS_WHITE && from == 4) {
+        if ((board->castling & CASTLE_WHITE_KING) &&
+            board->squares[5] == 0 && board->squares[6] == 0 &&
+            board->squares[7] == PIECE_ROOK &&
+            !chess_square_attacked(board, 5, CHESS_BLACK) &&
+            !chess_square_attacked(board, 6, CHESS_BLACK))
+            push(list, 4, 6, 0, MOVE_CASTLE);
+        if ((board->castling & CASTLE_WHITE_QUEEN) &&
+            board->squares[1] == 0 && board->squares[2] == 0 &&
+            board->squares[3] == 0 && board->squares[0] == PIECE_ROOK &&
+            !chess_square_attacked(board, 3, CHESS_BLACK) &&
+            !chess_square_attacked(board, 2, CHESS_BLACK))
+            push(list, 4, 2, 0, MOVE_CASTLE);
+    } else if (side == CHESS_BLACK && from == 60) {
+        if ((board->castling & CASTLE_BLACK_KING) &&
+            board->squares[61] == 0 && board->squares[62] == 0 &&
+            board->squares[63] == -PIECE_ROOK &&
+            !chess_square_attacked(board, 61, CHESS_WHITE) &&
+            !chess_square_attacked(board, 62, CHESS_WHITE))
+            push(list, 60, 62, 0, MOVE_CASTLE);
+        if ((board->castling & CASTLE_BLACK_QUEEN) &&
+            board->squares[57] == 0 && board->squares[58] == 0 &&
+            board->squares[59] == 0 && board->squares[56] == -PIECE_ROOK &&
+            !chess_square_attacked(board, 59, CHESS_WHITE) &&
+            !chess_square_attacked(board, 58, CHESS_WHITE))
+            push(list, 60, 58, 0, MOVE_CASTLE);
+    }
+}
+
 static void generate_pseudo(const Board *board, MoveList *list) {
     list->count = 0;
     int side = board->side_to_move;
-    for (int from = 0; from < 64; ++from) {
-        int8_t piece = board->squares[from];
+    for (int square = 0; square < 64; ++square) {
+        int8_t piece = board->squares[square];
         if (!piece || color_of(piece) != side) continue;
-        int type = type_of(piece), f = from & 7, r = from >> 3;
-        if (type == PIECE_PAWN) {
-            int step = side == CHESS_WHITE ? 8 : -8, start = side == CHESS_WHITE ? 1 : 6, last = side == CHESS_WHITE ? 7 : 0;
-            int one = from + step;
-            if (one >= 0 && one < 64 && !board->squares[one]) {
-                if ((one >> 3) == last) for (int pr = PIECE_QUEEN; pr >= PIECE_KNIGHT; --pr) push(list, from, one, pr, 0);
-                else {
-                    push(list, from, one, 0, 0);
-                    int two = from + step * 2;
-                    if (r == start && !board->squares[two]) push(list, from, two, 0, MOVE_PAWN_DOUBLE);
-                }
-            }
-            for (int df = -1; df <= 1; df += 2) {
-                int nf = f + df, to = from + step + df;
-                if (nf < 0 || nf > 7 || to < 0 || to >= 64) continue;
-                if (board->squares[to] && color_of(board->squares[to]) != side) {
-                    if ((to >> 3) == last) for (int pr = PIECE_QUEEN; pr >= PIECE_KNIGHT; --pr) push(list, from, to, pr, MOVE_CAPTURE);
-                    else push(list, from, to, 0, MOVE_CAPTURE);
-                } else if (to == board->ep_square) push(list, from, to, 0, MOVE_EN_PASSANT | MOVE_CAPTURE);
-            }
-        } else {
-            static const int knight[8][2] = {{1,2},{2,1},{2,-1},{1,-2},{-1,-2},{-2,-1},{-2,1},{-1,2}};
-            if (type == PIECE_KNIGHT || type == PIECE_KING) {
-                static const int king[8][2] = {{1,0},{1,1},{0,1},{-1,1},{-1,0},{-1,-1},{0,-1},{1,-1}};
-                int count = type == PIECE_KNIGHT ? 8 : 8;
-                for (int i = 0; i < count; ++i) {
-                    int df = type == PIECE_KNIGHT ? knight[i][0] : king[i][0];
-                    int dr = type == PIECE_KNIGHT ? knight[i][1] : king[i][1];
-                    int nf = f + df, nr = r + dr;
-                    if (nf < 0 || nf > 7 || nr < 0 || nr > 7) continue;
-                    int to = nr * 8 + nf;
-                    if (!board->squares[to] || color_of(board->squares[to]) != side)
-                        push(list, from, to, 0, board->squares[to] ? MOVE_CAPTURE : 0);
-                }
-            }
-            if (type == PIECE_BISHOP || type == PIECE_ROOK || type == PIECE_QUEEN) {
-                for (int df = -1; df <= 1; ++df) for (int dr = -1; dr <= 1; ++dr) {
-                    if (!df && !dr) continue;
-                    bool diagonal = df && dr;
-                    if (type == PIECE_BISHOP && !diagonal) continue;
-                    if (type == PIECE_ROOK && diagonal) continue;
-                    int nf = f + df, nr = r + dr;
-                    while (nf >= 0 && nf < 8 && nr >= 0 && nr < 8) {
-                        int to = nr * 8 + nf;
-                        if (!board->squares[to]) push(list, from, to, 0, 0);
-                        else { if (color_of(board->squares[to]) != side) push(list, from, to, 0, MOVE_CAPTURE); break; }
-                        if (type == PIECE_KING) break;
-                        nf += df; nr += dr;
-                    }
-                }
-            }
-            if (type == PIECE_KING && !chess_in_check(board, side)) {
-                if (side == CHESS_WHITE && from == 4) {
-                    if ((board->castling & CASTLE_WHITE_KING) && board->squares[5] == 0 && board->squares[6] == 0 &&
-                        board->squares[7] == PIECE_ROOK && !chess_square_attacked(board, 5, CHESS_BLACK) && !chess_square_attacked(board, 6, CHESS_BLACK))
-                        push(list, 4, 6, 0, MOVE_CASTLE);
-                    if ((board->castling & CASTLE_WHITE_QUEEN) && board->squares[1] == 0 && board->squares[2] == 0 && board->squares[3] == 0 &&
-                        board->squares[0] == PIECE_ROOK && !chess_square_attacked(board, 3, CHESS_BLACK) && !chess_square_attacked(board, 2, CHESS_BLACK))
-                        push(list, 4, 2, 0, MOVE_CASTLE);
-                } else if (side == CHESS_BLACK && from == 60) {
-                    if ((board->castling & CASTLE_BLACK_KING) && board->squares[61] == 0 && board->squares[62] == 0 &&
-                        board->squares[63] == -PIECE_ROOK && !chess_square_attacked(board, 61, CHESS_WHITE) && !chess_square_attacked(board, 62, CHESS_WHITE))
-                        push(list, 60, 62, 0, MOVE_CASTLE);
-                    if ((board->castling & CASTLE_BLACK_QUEEN) && board->squares[57] == 0 && board->squares[58] == 0 && board->squares[59] == 0 &&
-                        board->squares[56] == -PIECE_ROOK && !chess_square_attacked(board, 59, CHESS_WHITE) && !chess_square_attacked(board, 58, CHESS_WHITE))
-                        push(list, 60, 58, 0, MOVE_CASTLE);
-                }
-            }
-        }
+        int piece_type = type_of(piece);
+        if (piece_type == PIECE_PAWN) generate_pawn_moves(board, list, square, side);
+        else if (piece_type == PIECE_KNIGHT || piece_type == PIECE_KING)
+            generate_leaper_moves(board, list, square, piece_type, side);
+        else if (piece_type == PIECE_BISHOP || piece_type == PIECE_ROOK || piece_type == PIECE_QUEEN)
+            generate_slider_moves(board, list, square, piece_type, side);
+        if (piece_type == PIECE_KING) generate_castling_moves(board, list, square, side);
     }
 }
 

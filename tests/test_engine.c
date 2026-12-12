@@ -45,6 +45,18 @@ static void test_state_restore(void) {
 static void test_fen_and_eval(void) {
     Board board;
     assert(chess_parse_fen(&board, "4k3/8/8/8/8/8/8/2B1KB2 w - - 0 1"));
+    char fen[128];
+    assert(chess_write_fen(&board, fen, sizeof(fen)));
+    char short_fen[8];
+    assert(!chess_write_fen(&board, short_fen, sizeof(short_fen)));
+    Board rebuilt = board;
+    rebuilt.squares[28] = PIECE_PAWN;
+    rebuilt.squares[37] = PIECE_NONE;
+    chess_recompute_derived_state(&rebuilt);
+    assert(rebuilt.pieces[CHESS_WHITE][PIECE_PAWN] &
+           (UINT64_C(1) << 28));
+    assert(!(rebuilt.pieces[CHESS_WHITE][PIECE_BISHOP] &
+             (UINT64_C(1) << 37)));
     EvalConfig eval;
     eval_default_config(&eval);
     int with_pair = eval_position(&board, &eval);

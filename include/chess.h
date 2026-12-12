@@ -15,7 +15,12 @@ typedef struct {
     uint8_t from, to, promotion, flags;
 } Move;
 
-/* Complete position state; history is a circular list of hashes for repetition checks. */
+/*
+ * squares is the authoritative representation. pieces and hash are derived
+ * caches and must be recomputed after direct edits to squares, castling,
+ * en-passant, or side_to_move with chess_recompute_derived_state().
+ * history is a circular list of hashes for repetition checks.
+ */
 typedef struct {
     uint64_t pieces[2][7];
     int8_t squares[64];
@@ -49,9 +54,26 @@ typedef struct {
 void chess_start_position(Board *board);
 /* Parses exactly six FEN fields; returns false for malformed positions. */
 bool chess_parse_fen(Board *board, const char *fen);
-/* Writes a FEN record to out; capacity must fit at least 96 bytes. */
-void chess_write_fen(const Board *board, char *out, size_t capacity);
+/* Writes a FEN record. Returns false and leaves no valid record when capacity is insufficient. */
+bool chess_write_fen(const Board *board, char *out, size_t capacity);
+/* Rebuilds pieces and hash from the authoritative squares plus position fields. */
+void chess_recompute_derived_state(Board *board);
+/* Backward-compatible alias for chess_recompute_derived_state. */
 void chess_rebuild(Board *board);
+
+/*
+ * Returns the index of the least-significant set bit.
+ * Caller must ensure bits is nonzero.
+ */
+static inline int chess_lsb_index(uint64_t bits) {
+#if defined(__GNUC__) || defined(__clang__)
+    return __builtin_ctzll(bits);
+#else
+    int square = 0;
+    while (square < 64 && !(bits & (UINT64_C(1) << square))) ++square;
+    return square;
+#endif
+}
 bool chess_square_attacked(const Board *board, int square, int by_side);
 bool chess_in_check(const Board *board, int side);
 void chess_generate_legal(Board *board, MoveList *moves);
