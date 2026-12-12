@@ -1,7 +1,7 @@
 # ChessD
 
 [![Tests](https://github.com/varkenvarken/ChessD/actions/workflows/coverage.yml/badge.svg)](https://github.com/varkenvarken/ChessD/actions/workflows/coverage.yml)
-![Coverage](https://img.shields.io/badge/coverage-85%25-brightgreen)
+![Coverage](https://img.shields.io/badge/coverage-86%25-brightgreen)
 
 ChessD is a C11 UCI chess engine for 64-bit Linux. The source separates the
 board/search core (`src/engine/`) from the protocol and opening-book I/O
