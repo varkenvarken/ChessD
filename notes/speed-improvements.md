@@ -1,69 +1,97 @@
 # Engine speed improvement opportunities
 
-This is a source-level performance review of `src/engine/` at commit `7692089`.
-These are hypotheses for profiling and follow-up work; no performance change
-or measured speedup is included here. Compare each change with repeatable
-perft and fixed-position/fixed-node search measurements before keeping it.
+This is a source-level performance review of `src/engine/` originally written
+at commit `7692089`, updated against source at `8ce76f4` and measurements in
+`build/perf.data`. The profile contains about 95 seconds of sampling, 9K
+`cpu/cycles:P` samples with no lost samples, on an AMD Ryzen 7 7700X. Assuming
+the default `make profile` target was used, it represents a start-position
+search to depth 7. The data ranks hot functions for that workload; it does not
+prove a speedup for any proposed change. Retest with repeatable perft and
+fixed-position/fixed-node searches before keeping optimizations.
 
-## Highest-priority opportunities
+Flat self-sample attribution from `perf report --no-children --call-graph
+none`:
 
-1. **Avoid rebuilding every derived board field after every move.** Both
-   [`chess_make`](../src/engine/chess.c#L221) and
-   [`chess_unmake`](../src/engine/chess.c#L264) call
-   [`chess_rebuild`](../src/engine/chess.c#L35), which scans all 64 squares to
-   reconstruct bitboards and the Zobrist key. Legal generation and search
-   invoke make/unmake at every node and for every candidate move. Update only
-   the moving/captured/promoted pieces, castling/EP state, side, and affected
-   hash keys incrementally, storing the prior derived state needed for exact
-   unmake. This is likely the largest core hot-path reduction; preserve the
-   current full rebuild as a debug oracle while validating.
+| Symbol | Samples | Notes |
+| --- | ---: | --- |
+| `chess_recompute_derived_state.part.0` | 50.97% | Rebuilds piece bitboards and hash by scanning the board. |
+| `eval_position` | 22.87% | Evaluation; call chains attribute about 7.56% to `mobility_count`. |
+| `chess_square_attacked` | 15.90% | Called from move legality and king-safety evaluation. |
+| `piece_square_value` | 3.80% | Inlined evaluation feature. |
+| `chess_generate_legal` | 2.07% | Self samples exclude much of its make/unmake work. |
+| `chess_make` / `chess_unmake` | 1.81% / 0.41% | Much of their cost is attributed to the derived-state rebuild. |
+| `negamax` / `search_stopped` | 1.70% / 0.14% | Stop polling is not a priority in this profile. |
+
+These are sampled instruction attributions, not wall-time shares; functions
+may be inlined, and call-graph inclusive percentages must not be added to the
+flat percentages. In particular, the low direct `chess_make` and
+`chess_generate_legal` figures do not discount the rebuild cost attributed to
+the inlined helper.
+
+## Profile-guided follow-ups
+
+1. **Avoid rebuilding derived board state after every move (profiled
+   bottleneck).** [`chess_make`](../src/engine/chess.c#L242) and
+   [`chess_unmake`](../src/engine/chess.c#L285) both call
+   [`chess_recompute_derived_state`](../src/engine/chess.c#L36). It scans all
+   64 squares to rebuild piece bitboards, then scans them again for the hash.
+   The helper accounts for 50.97% of sampled cycles. Maintain piece bitboards
+   and the Zobrist hash incrementally for the moving, captured, promoted, and
+   castling-rook pieces, plus side/castling/en-passant keys. Save or restore
+   enough old state for exact unmake. Keep the full recompute as a test/debug
+   oracle and cover captures, en passant, castling, promotions, perft counts,
+   and complete make/unmake state restoration.
 
 2. **Reduce make/unmake overhead in legal-move filtering.**
-   [`chess_generate_legal`](../src/engine/chess.c#L370) generates all
-   pseudo-legal moves, makes each, rebuilds state, tests check, and unmakes it.
-   Consider check/pin masks so ordinary pinned-piece and check-evasion
-   filtering can reject/accept moves without speculative full state changes.
+   [`chess_generate_legal`](../src/engine/chess.c#L445) generates all
+   pseudo-legal moves, makes each, tests check, and unmakes it. The generator's
+   low self-sample count (2.07%) hides the dominant rebuild cost above.
+   After incremental state updates, consider check/pin masks to avoid
+   speculative make/unmake for ordinary pinned-piece and check-evasion cases.
    Keep special handling for en-passant discovered checks and king moves, and
    verify against the existing perft positions.
 
-3. **Use bitboard attack data for repeated attack and mobility work.**
-   [`chess_square_attacked`](../src/engine/chess.c#L179) walks board rays for
-   every query. [`king_safety_value`](../src/engine/eval.c#L126) invokes it
-   repeatedly for adjacent squares per side and evaluation.
-   [`mobility_count`](../src/engine/eval.c#L73) independently walks knight
-   destinations and slider rays for each evaluated piece. Precomputed knight,
-   king, and pawn attack masks plus occupancy-based slider attacks can share
-   work between move generation, check detection, king safety, and mobility.
-   Benchmark simple ray tables/masks before adopting magic bitboards or
-   architecture-specific lookup schemes.
+3. **Use bitboard attack data for repeated attack and mobility work
+   (profiled).** [`chess_square_attacked`](../src/engine/chess.c#L201) walks
+   board rays for every query and accounts for 15.90% of sampled cycles.
+   Call chains show it used both by legal-move checks and by
+   [`king_safety_value`](../src/engine/eval.c#L126). Meanwhile,
+   [`mobility_count`](../src/engine/eval.c#L73) accounts for about 7.56% of
+   attributed samples inside evaluation. Precomputed knight, king, and pawn
+   masks plus occupancy-based slider attacks could share work between move
+   generation, check detection, king safety, and mobility. Benchmark simple
+   masks/tables before adopting magic bitboards or architecture-specific
+   lookup schemes.
 
-4. **Replace repeated square scans in evaluation with bitboard operations.**
-   [`eval_position`](../src/engine/eval.c#L152) scans pawns file-by-file for
-   doubled/isolated structure, and calls [`is_passed_pawn`](../src/engine/eval.c#L102)
-   separately for every pawn. Use file/adjacent-file masks and forward
-   fill/attack-span masks to identify isolated and passed pawns using a few
-   bitwise operations. Cache or derive per-file pawn counts once per side
-   during evaluation rather than rescanning the 64-square mailbox.
+4. **Share bitboard work within evaluation (profiled).**
+   [`eval_position`](../src/engine/eval.c#L152) accounts for 22.87% of flat
+   samples, with `mobility_count` the largest named inlined helper at about
+   7.56%. Reuse attack sets when computing mobility and king safety rather than
+   tracing destinations independently for each piece/query. File masks and
+   per-file pawn counts can also replace the repeated mailbox scans for
+   doubled/isolated pawns; however, the profile does not isolate those loops
+   as a major cost. `is_passed_pawn` is only about 0.51% in the call graph, so
+   optimize it after the measured mobility/attack work, not in isolation.
 
-5. **Make time polling cheaper while preserving stop responsiveness.**
-   [`negamax`](../src/engine/search.c#L65) calls
-   [`search_stopped`](../src/engine/search.c#L18) on recursive entry and after
-   child searches. That helper can call `clock_gettime` at every node. Check
-   node limits exactly, but amortize wall-clock reads over a small node
-   interval; continue checking the atomic stop flag often enough for `stop`
-   to remain responsive. Measure both NPS and worst-case stop latency.
+5. **Defer time-polling changes unless another workload justifies them.**
+   [`negamax`](../src/engine/search.c#L82) checks `search_stopped` on recursive
+   entry and after child searches, but it accounts for only 0.14% of sampled
+   cycles here. Amortizing `clock_gettime` calls is unlikely to move this
+   profile meaningfully; preserve stop responsiveness and revisit only if a
+   timed-search profile identifies polling as a bottleneck.
 
 6. **Avoid quadratic repeated move-order scoring.** The move loop in
-   [`negamax`](../src/engine/search.c#L65) selects the next move by scanning
+   [`negamax`](../src/engine/search.c#L82) selects the next move by scanning
    the remaining list, and recomputes `move_score` for both candidates on
    each comparison. Score once per move and use partial selection, or adopt
    staged ordering (TT move, good captures/promotions, killer/history moves,
-   quiets, losing captures). This is especially relevant as move lists grow.
+   quiets, losing captures). The current profile does not identify this loop
+   as a top self-time hotspot, so measure before prioritizing it.
 
 ## Lower-risk / measure-first opportunities
 
 7. **Iterate set bits instead of testing all 64 source squares.**
-   [`generate_pseudo`](../src/engine/chess.c#L292) visits every square and
+   [`generate_pseudo`](../src/engine/chess.c#L429) visits every square and
    filters by piece/color. Iterating the side's piece bitboards with
    `__builtin_ctzll` and clearing the low bit avoids empty-square checks.
    Retain the mailbox for cheap occupancy and piece lookups where it remains
@@ -82,15 +110,15 @@ perft and fixed-position/fixed-node search measurements before keeping it.
 
 9. **Reduce large board copies where they are on the search path.**
    `Board` includes a 512-entry history array
-   ([`Board`](../include/chess.h#L19)). The principal-variation extraction in
-   [`search_position`](../src/engine/search.c#L117) copies the whole board for
+   ([`Board`](../include/chess.h#L14)). The principal-variation extraction in
+   [`search_position`](../src/engine/search.c#L139) copies the whole board for
    each completed iteration, although only a temporary PV walk needs to be
    restored. Consider a lightweight position snapshot or a bounded local
    make/unmake stack for PV extraction. This is likely secondary to per-node
    move work, so profile it before changing the representation.
 
 10. **Review transposition-table footprint and replacement policy.**
-    The fixed table at [`search.c`](../src/engine/search.c#L7) uses
+    The fixed table at [`search.c`](../src/engine/search.c#L21) uses
     `TTEntry` records with a 64-bit key and several `int` fields. Measure cache
     misses and TT hit rates before packing fields or changing to small
     multi-entry clusters. A generation/age policy may improve reuse across
