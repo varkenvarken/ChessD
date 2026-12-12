@@ -33,6 +33,27 @@ static void init_zobrist(void) {
 static int color_of(int8_t piece) { return piece > 0 ? CHESS_WHITE : CHESS_BLACK; }
 static int type_of(int8_t piece) { return piece < 0 ? -piece : piece; }
 
+static void set_square_piece(Board *board, int square, int8_t piece) {
+    int8_t previous = board->squares[square];
+    if (previous == piece) return;
+    uint64_t bit = UINT64_C(1) << square;
+    if (previous)
+        board->pieces[color_of(previous)][type_of(previous)] &= ~bit;
+    if (piece)
+        board->pieces[color_of(piece)][type_of(piece)] |= bit;
+    board->squares[square] = piece;
+}
+
+static void set_hashed_piece(Board *board, int square, int8_t piece) {
+    int8_t previous = board->squares[square];
+    if (previous == piece) return;
+    if (previous)
+        board->hash ^= zobrist_piece[color_of(previous)][type_of(previous)][square];
+    if (piece)
+        board->hash ^= zobrist_piece[color_of(piece)][type_of(piece)][square];
+    set_square_piece(board, square, piece);
+}
+
 void chess_recompute_derived_state(Board *board) {
     if (!board) return;
     memset(board->pieces, 0, sizeof(board->pieces));
@@ -240,6 +261,7 @@ bool chess_in_check(const Board *board, int side) {
 }
 
 void chess_make(Board *board, Move move, Undo *undo) {
+    init_zobrist();
     int from = move.from, to = move.to;
     int8_t piece = board->squares[from];
     undo->captured_piece = board->squares[to];
@@ -247,7 +269,6 @@ void chess_make(Board *board, Move move, Undo *undo) {
     if (move.flags & MOVE_EN_PASSANT) {
         undo->captured_square = (int8_t)(to + (board->side_to_move == CHESS_WHITE ? -8 : 8));
         undo->captured_piece = board->squares[(int)undo->captured_square];
-        board->squares[(int)undo->captured_square] = 0;
     }
     undo->castling = board->castling;
     undo->ep_square = board->ep_square;
@@ -257,13 +278,19 @@ void chess_make(Board *board, Move move, Undo *undo) {
     undo->history_count = board->history_count;
     undo->history_head = board->history_head;
     undo->overwritten_history = board->history[board->history_head];
-    board->squares[from] = 0;
-    board->squares[to] = move.promotion ? (int8_t)(piece > 0 ? move.promotion : -move.promotion) : piece;
+    board->hash ^= zobrist_castle[board->castling];
+    if (board->ep_square >= 0) board->hash ^= zobrist_ep[board->ep_square & 7];
+    if (move.flags & MOVE_EN_PASSANT)
+        set_hashed_piece(board, (int)undo->captured_square, 0);
+    set_hashed_piece(board, from, 0);
+    set_hashed_piece(board, to,
+        move.promotion ? (int8_t)(piece > 0 ? move.promotion : -move.promotion) : piece);
     if (move.flags & MOVE_CASTLE) {
         int rook_from = to > from ? to + 1 : to - 2;
         int rook_to = to > from ? to - 1 : to + 1;
-        board->squares[rook_to] = board->squares[rook_from];
-        board->squares[rook_from] = 0;
+        int8_t rook = board->squares[rook_from];
+        set_hashed_piece(board, rook_from, 0);
+        set_hashed_piece(board, rook_to, rook);
     }
     board->castling &= (uint8_t)~((from == 4 || to == 4) ? (CASTLE_WHITE_KING | CASTLE_WHITE_QUEEN) : 0);
     board->castling &= (uint8_t)~((from == 60 || to == 60) ? (CASTLE_BLACK_KING | CASTLE_BLACK_QUEEN) : 0);
@@ -276,7 +303,9 @@ void chess_make(Board *board, Move move, Undo *undo) {
     else if (board->halfmove_clock < UINT16_MAX) ++board->halfmove_clock;
     if (board->side_to_move == CHESS_BLACK && board->fullmove_number < UINT16_MAX) ++board->fullmove_number;
     board->side_to_move = 1 - board->side_to_move;
-    chess_recompute_derived_state(board);
+    board->hash ^= zobrist_side;
+    board->hash ^= zobrist_castle[board->castling];
+    if (board->ep_square >= 0) board->hash ^= zobrist_ep[board->ep_square & 7];
     board->history[board->history_head] = board->hash;
     board->history_head = (uint16_t)((board->history_head + 1) % CHESS_HISTORY_CAPACITY);
     if (board->history_count < CHESS_HISTORY_CAPACITY) ++board->history_count;
@@ -285,24 +314,26 @@ void chess_make(Board *board, Move move, Undo *undo) {
 void chess_unmake(Board *board, Move move, const Undo *undo) {
     board->side_to_move = 1 - board->side_to_move;
     int8_t piece = board->squares[move.to];
-    board->squares[move.from] = move.promotion ? (int8_t)(board->side_to_move == CHESS_WHITE ? PIECE_PAWN : -PIECE_PAWN) : piece;
-    board->squares[move.to] = 0;
+    set_square_piece(board, move.to, 0);
+    set_square_piece(board, move.from,
+        move.promotion ? (int8_t)(board->side_to_move == CHESS_WHITE ? PIECE_PAWN : -PIECE_PAWN) : piece);
     if (move.flags & MOVE_CASTLE) {
         int rook_from = move.to > move.from ? move.to + 1 : move.to - 2;
         int rook_to = move.to > move.from ? move.to - 1 : move.to + 1;
-        board->squares[rook_from] = board->squares[rook_to];
-        board->squares[rook_to] = 0;
+        int8_t rook = board->squares[rook_to];
+        set_square_piece(board, rook_to, 0);
+        set_square_piece(board, rook_from, rook);
     }
-    if (undo->captured_piece) board->squares[(int)undo->captured_square] = undo->captured_piece;
+    if (undo->captured_piece)
+        set_square_piece(board, (int)undo->captured_square, undo->captured_piece);
     board->castling = undo->castling;
     board->ep_square = undo->ep_square;
     board->halfmove_clock = undo->halfmove_clock;
     board->fullmove_number = undo->fullmove_number;
-    board->hash = undo->hash;
     board->history[undo->history_head] = undo->overwritten_history;
     board->history_count = undo->history_count;
     board->history_head = undo->history_head;
-    chess_recompute_derived_state(board);
+    board->hash = undo->hash;
 }
 
 static void push(MoveList *list, int from, int to, int promotion, int flags) {

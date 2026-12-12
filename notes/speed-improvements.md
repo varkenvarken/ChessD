@@ -5,7 +5,8 @@ at commit `7692089`, updated against source at `8ce76f4` and measurements in
 `build/perf.data`. The profile contains about 95 seconds of sampling, 9K
 `cpu/cycles:P` samples with no lost samples, on an AMD Ryzen 7 7700X. Assuming
 the default `make profile` target was used, it represents a start-position
-search to depth 7. The data ranks hot functions for that workload; it does not
+search to depth 7. This profile predates the incremental board-state update
+described below. The data ranks hot functions for that workload; it does not
 prove a speedup for any proposed change. Retest with repeatable perft and
 fixed-position/fixed-node searches before keeping optimizations.
 
@@ -30,20 +31,23 @@ the inlined helper.
 
 ## Profile-guided follow-ups
 
-1. **Avoid rebuilding derived board state after every move (profiled
-   bottleneck).** [`chess_make`](../src/engine/chess.c#L242) and
-   [`chess_unmake`](../src/engine/chess.c#L285) both call
-   [`chess_recompute_derived_state`](../src/engine/chess.c#L36). It scans all
-   64 squares to rebuild piece bitboards, then scans them again for the hash.
-   The helper accounts for 50.97% of sampled cycles. Maintain piece bitboards
-   and the Zobrist hash incrementally for the moving, captured, promoted, and
-   castling-rook pieces, plus side/castling/en-passant keys. Save or restore
-   enough old state for exact unmake. Keep the full recompute as a test/debug
-   oracle and cover captures, en passant, castling, promotions, perft counts,
-   and complete make/unmake state restoration.
+1. **Incrementally maintain derived board state (implemented; profiled
+   bottleneck).** [`chess_make`](../src/engine/chess.c#L263) and
+   [`chess_unmake`](../src/engine/chess.c#L314) now update piece bitboards for
+   only the changed squares; make also updates
+   piece, side, castling, and en-passant Zobrist keys incrementally, while
+   unmake restores the saved hash. The previous full rebuild in
+   [`chess_recompute_derived_state`](../src/engine/chess.c#L57) accounted for
+   50.97% of baseline sampled cycles and remains available as a test oracle.
+   The depth-7, 32-position suite measured 1,136,836 average NPS after the
+   change, versus 473,109 in the saved pre-change run (about 2.4x). This is one
+   run per version, so repeat measurements before treating the ratio as
+   definitive. Regression checks compare incremental bitboards/hash against
+   the full rebuild and verify exact unmake restoration for captures,
+   en-passant, castling, promotions, and pawn double moves.
 
 2. **Reduce make/unmake overhead in legal-move filtering.**
-   [`chess_generate_legal`](../src/engine/chess.c#L445) generates all
+   [`chess_generate_legal`](../src/engine/chess.c#L476) generates all
    pseudo-legal moves, makes each, tests check, and unmakes it. The generator's
    low self-sample count (2.07%) hides the dominant rebuild cost above.
    After incremental state updates, consider check/pin masks to avoid
@@ -52,7 +56,7 @@ the inlined helper.
    verify against the existing perft positions.
 
 3. **Use bitboard attack data for repeated attack and mobility work
-   (profiled).** [`chess_square_attacked`](../src/engine/chess.c#L201) walks
+   (profiled).** [`chess_square_attacked`](../src/engine/chess.c#L222) walks
    board rays for every query and accounts for 15.90% of sampled cycles.
    Call chains show it used both by legal-move checks and by
    [`king_safety_value`](../src/engine/eval.c#L126). Meanwhile,
@@ -91,7 +95,7 @@ the inlined helper.
 ## Lower-risk / measure-first opportunities
 
 7. **Iterate set bits instead of testing all 64 source squares.**
-   [`generate_pseudo`](../src/engine/chess.c#L429) visits every square and
+   [`generate_pseudo`](../src/engine/chess.c#L460) visits every square and
    filters by piece/color. Iterating the side's piece bitboards with
    `__builtin_ctzll` and clearing the low bit avoids empty-square checks.
    Retain the mailbox for cheap occupancy and piece lookups where it remains

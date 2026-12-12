@@ -42,6 +42,73 @@ static void test_state_restore(void) {
     }
 }
 
+static void assert_derived_state_matches(const Board *board) {
+    Board rebuilt = *board;
+    chess_recompute_derived_state(&rebuilt);
+    assert(board->hash == rebuilt.hash);
+    assert(memcmp(board->pieces, rebuilt.pieces, sizeof(board->pieces)) == 0);
+}
+
+static void assert_board_state_matches(const Board *board, const Board *expected) {
+    assert(board->side_to_move == expected->side_to_move);
+    assert(board->castling == expected->castling);
+    assert(board->ep_square == expected->ep_square);
+    assert(board->halfmove_clock == expected->halfmove_clock);
+    assert(board->fullmove_number == expected->fullmove_number);
+    assert(board->hash == expected->hash);
+    assert(board->history_count == expected->history_count);
+    assert(board->history_head == expected->history_head);
+    assert(memcmp(board->squares, expected->squares, sizeof(board->squares)) == 0);
+    assert(memcmp(board->pieces, expected->pieces, sizeof(board->pieces)) == 0);
+    assert(memcmp(board->history, expected->history, sizeof(board->history)) == 0);
+}
+
+static void assert_incremental_moves(Board *board, unsigned required_flags,
+                                     bool require_promotion) {
+    Board original = *board;
+    MoveList moves;
+    chess_generate_legal(board, &moves);
+    unsigned observed_flags = 0;
+    bool observed_promotion = false;
+    for (size_t i = 0; i < moves.count; ++i) {
+        Move move = moves.moves[i];
+        Undo undo;
+        observed_flags |= move.flags;
+        observed_promotion |= move.promotion != 0;
+        chess_make(board, move, &undo);
+        assert_derived_state_matches(board);
+        chess_unmake(board, move, &undo);
+        assert_board_state_matches(board, &original);
+    }
+    assert((observed_flags & required_flags) == required_flags);
+    assert(observed_promotion == require_promotion);
+}
+
+static void test_incremental_derived_state(void) {
+    Board board;
+    chess_start_position(&board);
+    assert_incremental_moves(&board, MOVE_PAWN_DOUBLE, false);
+
+    assert(chess_parse_fen(&board,
+        "r3k2r/p1ppqpb1/bn2pnp1/2pP4/1p2P3/2N2N2/PPQ1BPPP/R1B1K2R w KQkq - 0 1"));
+    assert_incremental_moves(&board, MOVE_CAPTURE | MOVE_CASTLE, false);
+
+    assert(chess_parse_fen(&board, "r3k2r/8/8/8/8/8/8/R3K2R b KQkq - 0 1"));
+    assert_incremental_moves(&board, MOVE_CASTLE, false);
+
+    assert(chess_parse_fen(&board, "4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 1"));
+    assert_incremental_moves(&board, MOVE_EN_PASSANT, false);
+
+    assert(chess_parse_fen(&board, "4k3/8/8/8/3pP3/8/8/4K3 b - e3 0 1"));
+    assert_incremental_moves(&board, MOVE_EN_PASSANT, false);
+
+    assert(chess_parse_fen(&board, "1r2k3/P7/8/8/8/8/8/4K3 w - - 0 1"));
+    assert_incremental_moves(&board, MOVE_CAPTURE, true);
+
+    assert(chess_parse_fen(&board, "4k3/8/8/8/8/8/p7/1R2K3 b - - 0 1"));
+    assert_incremental_moves(&board, MOVE_CAPTURE, true);
+}
+
 static void test_fen_and_eval(void) {
     Board board;
     assert(chess_parse_fen(&board, "4k3/8/8/8/8/8/8/2B1KB2 w - - 0 1"));
@@ -256,6 +323,7 @@ static void test_draw_rules(void) {
 int main(void) {
     test_perft();
     test_state_restore();
+    test_incremental_derived_state();
     test_fen_and_eval();
     test_configuration();
     test_evaluation_features();

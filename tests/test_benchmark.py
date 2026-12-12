@@ -18,7 +18,7 @@ CSV_HEADER = [
 
 
 def main():
-    positions_file = ROOT / "scripts" / "benchmark_postions.fen"
+    positions_file = ROOT / "scripts" / "benchmark_positions.fen"
     expected_positions = sum(
         1
         for line in positions_file.read_text(encoding="utf-8").splitlines()
