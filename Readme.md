@@ -22,10 +22,15 @@ runs the same engine and UCI smoke tests. `make clean` removes generated
 binaries and coverage artifacts.
 
 To profile a fixed-depth start-position search with Linux `perf`, run
-`make benchmark`. This builds an optimized, symbolized executable with frame
+`make profile`. This builds an optimized, symbolized executable with frame
 pointers and records samples in `build/perf.data`; inspect them with
-`perf report -i build/perf.data`. Set `BENCHMARK_DEPTH` or `PERF_DATA` to
+`perf report -i build/perf.data`. Set `PROFILE_DEPTH` or `PERF_DATA` to
 override the defaults.
+
+Run the position-suite throughput benchmark with `make benchmark`. It searches
+each position in `scripts/benchmark_postions.fen` to depth 7 by default and
+appends the per-phase and overall nodes-per-second results to
+`benchmarks/benchmarks.csv`. Override the depth with `BENCHMARK_DEPTH`.
 
 ## UCI
 

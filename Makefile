@@ -9,10 +9,13 @@ CONFIG = src/uci/config.c
 GCOVR = gcovr
 PERF ?= perf
 PERF_DATA ?= build/perf.data
+PROFILE_DEPTH ?= 7
+PROFILE_CFLAGS ?= $(CFLAGS) -fno-omit-frame-pointer
 BENCHMARK_DEPTH ?= 7
-BENCHMARK_CFLAGS ?= $(CFLAGS) -fno-omit-frame-pointer
+BENCHMARK_POSITIONS ?= scripts/benchmark_positions.fen
+BENCHMARK_CSV ?= benchmarks/benchmarks.csv
 
-.PHONY: all clean test coverage benchmark
+.PHONY: all clean test coverage profile benchmark
 
 all: build/chessd
 
@@ -27,12 +30,17 @@ build/test_engine: $(ENGINE) $(BOOK) $(CONFIG) tests/test_engine.c
 build/test_uci_protocol: tests/test_uci_protocol.c build/chessd
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $< -o $@
 
-build/chessd_benchmark: $(ENGINE) $(BOOK) $(CONFIG) src/uci/main.c
+build/chessd_profile: $(ENGINE) $(BOOK) $(CONFIG) src/uci/main.c
 	mkdir -p build
-	$(CC) $(CPPFLAGS) $(BENCHMARK_CFLAGS) $(WARNINGS) $^ -o $@ $(LDLIBS)
+	$(CC) $(CPPFLAGS) $(PROFILE_CFLAGS) $(WARNINGS) $^ -o $@ $(LDLIBS)
 
-benchmark: build/chessd_benchmark
-	./scripts/record_perf_benchmark.sh "$(PERF)" "$<" "$(PERF_DATA)" "$(BENCHMARK_DEPTH)"
+profile: build/chessd_profile
+	./scripts/record_profile.sh "$(PERF)" "$<" "$(PERF_DATA)" "$(PROFILE_DEPTH)"
+
+benchmark: build/chessd
+	python3 scripts/run_benchmark.py --engine "$<" \
+		--positions "$(BENCHMARK_POSITIONS)" --csv "$(BENCHMARK_CSV)" \
+		--depth "$(BENCHMARK_DEPTH)"
 
 coverage:
 	$(MAKE) build/chessd_coverage build/test_engine_coverage
@@ -59,6 +67,7 @@ build/chessd_coverage: $(coverage_engine_objects) build/coverage/src/uci/main.o
 test: build/chessd build/test_engine build/test_uci_protocol
 	./build/test_engine
 	./build/test_uci_protocol
+	python3 tests/test_benchmark.py
 	printf 'uci\nisready\nposition startpos\ngo depth 1\nquit\n' | ./build/chessd | grep -q 'bestmove '
 
 ROUNDS ?= 500
@@ -79,4 +88,4 @@ clean:
 	rm -rf gcovr/*
 
 realclean: clean
-	rm -f build/chessd build/chessd_benchmark
+	rm -f build/chessd build/chessd_profile
