@@ -3,8 +3,8 @@
 {
 	"name": "ChessD",
 	"mounts": [
-    	"source=/home/michel/Projects/cutechess,target=/cutechess,type=bind,consistency=cached"
-  	],
+		"source=/home/michel/Projects/cutechess,target=/cutechess,type=bind,consistency=cached"
+	],
 	"build": {
 		"dockerfile": "Dockerfile"
 	},
@@ -18,8 +18,8 @@
 	// Use 'forwardPorts' to make a list of ports inside the container available locally.
 	// "forwardPorts": [],
 	// Use 'postCreateCommand' to run commands after the container is created.
-  // needed for cutechess
-	"postCreateCommand": "sudo apt update && sudo apt install -y linux-tools-common qt6-base-dev",
+	// needed for cutechess
+	"postCreateCommand": "sudo apt update && sudo apt install -y linux-tools-common qt6-base-dev stockfish",
 	"customizations": {
 		"vscode": {
 			"extensions": [
@@ -31,6 +31,8 @@
 	},
 	// Configure tool-specific properties.
 	// "customizations": {},
-	"remoteUser": "root"
-
+	"remoteUser": "root",
+	"features": {
+		"ghcr.io/devcontainers/features/github-cli:1": {}
+	}
 }
