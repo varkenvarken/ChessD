@@ -9,11 +9,11 @@ nodes=${NODES:-1500000}
 timecontrol=${TIMECONTROL:-40/10}
 depth=${DEPTH:-6}
 cutechess_cli=${CUTECHESS_CLI:-/cutechess/build/cutechess-cli}
-stockfish=${STOCKFISH:-bin/stockfish}
+stockfish=${STOCKFISH:-/usr/games/stockfish}
 reference_elo=${REFERENCE_ELO:-1550}
 mode=${1:-all}
 history_dir="$repo_root/history"
-opening_suite="$repo_root/tournament/UHO_4060_v4.epd"
+opening_suite="$repo_root/tournaments/UHO_4060_v4.epd"
 output_dir="$repo_root/tournaments"
 csv_path="$output_dir/results.csv"
 csv_header='timestamp,tournament_type,engine_a,engine_b,relative_elo,elo_error,nodes,depth,time_control,wins,losses,draws'
@@ -59,10 +59,10 @@ if [[ "$mode" == reference ]]; then
 fi
 
 mapfile -t archived_engines < <(
-    find "$history_dir" -maxdepth 1 -type f -executable -name '*-uci_server' -printf '%f\n' |
+    find "$history_dir" -maxdepth 1 -type f -executable -name '*-chessd' -printf '%f\n' |
         LC_ALL=C sort |
         if [[ "$mode" == reference ]]; then
-            grep -E '^[0-9]{8}-[0-9]{2}:[0-9]{2}:[0-9]{2}-[[:xdigit:]]{7}-uci_server$' || true
+            grep -E '^[0-9]{8}-[0-9]{2}:[0-9]{2}:[0-9]{2}-[[:xdigit:]]{7}-chessd$' || true
         else
             cat
         fi

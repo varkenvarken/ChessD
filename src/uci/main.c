@@ -267,6 +267,7 @@ int main(int argc, char **argv) {
                 if (replacement) { free(dynamic_book); dynamic_book = replacement; book_path = dynamic_book; }
             }
         } else if (strcmp(command, "quit") == 0) { stop_worker(); break; }
+        fflush(stdout);
     }
     stop_worker();
     free(dynamic_book);

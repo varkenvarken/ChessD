@@ -20,6 +20,9 @@ build/test_engine: $(ENGINE) $(BOOK) $(CONFIG) tests/test_engine.c
 	mkdir -p build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $^ -o $@ $(LDLIBS)
 
+build/test_uci_protocol: tests/test_uci_protocol.c build/chessd
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $< -o $@
+
 coverage:
 	$(MAKE) build/chessd_coverage build/test_engine_coverage
 	./build/test_engine_coverage
@@ -42,14 +45,15 @@ build/chessd_coverage: $(coverage_engine_objects) build/coverage/src/uci/main.o
 	mkdir -p build
 	$(CC) --coverage $^ -o $@ $(LDLIBS)
 
-test: build/chessd build/test_engine
+test: build/chessd build/test_engine build/test_uci_protocol
 	./build/test_engine
+	./build/test_uci_protocol
 	printf 'uci\nisready\nposition startpos\ngo depth 1\nquit\n' | ./build/chessd | grep -q 'bestmove '
 
 ROUNDS ?= 500
 TIMECONTROL ?= 40/10
 REFERENCE_ELO ?= 1550
-STOCKFISH ?= bin/stockfish
+STOCKFISH ?= /usr/games/stockfish
 CUTECHESS_CLI ?= /cutechess/build/cutechess-cli
 
 reference:
@@ -59,7 +63,7 @@ reference:
 		./scripts/run_tournament.sh reference
 
 clean:
-	rm -f build/chessd_coverage build/test_engine build/test_engine_coverage
+	rm -f build/chessd_coverage build/test_engine build/test_engine_coverage build/test_uci_protocol
 	rm -rf build/coverage/*
 	rm -rf gcovr/*
 
