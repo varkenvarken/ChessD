@@ -6,7 +6,13 @@
 /* Conventional full material phase: N/B=1, R=2, Q=4 for both sides. */
 enum { MAX_PHASE = 24 };
 
+static int8_t piece_square_table[2][2][7][64];
+static bool piece_square_table_ready;
+
+static void init_piece_square_table(void);
+
 void eval_default_config(EvalConfig *config) {
+    init_piece_square_table();
     /* Clear the whole struct so new weights and spare piece slots cannot be indeterminate. */
     memset(config, 0, sizeof(*config));
     config->piece_values[PIECE_PAWN] = 100;
@@ -65,37 +71,45 @@ static int piece_square_value(int piece, int file, int rank, int color, bool end
     }
 }
 
+static void init_piece_square_table(void) {
+    if (piece_square_table_ready) return;
+    for (int color = CHESS_WHITE; color <= CHESS_BLACK; ++color) {
+        for (int endgame = 0; endgame <= 1; ++endgame) {
+            for (int piece = PIECE_PAWN; piece <= PIECE_KING; ++piece) {
+                for (int square = 0; square < 64; ++square) {
+                    piece_square_table[color][endgame][piece][square] =
+                        (int8_t)piece_square_value(piece, square & 7, square >> 3,
+                                                   color, endgame != 0);
+                }
+            }
+        }
+    }
+    piece_square_table_ready = true;
+}
+
+static int population_count(uint64_t bits) {
+#if defined(__GNUC__) || defined(__clang__)
+    return __builtin_popcountll(bits);
+#else
+    int count = 0;
+    while (bits) {
+        bits &= bits - 1;
+        ++count;
+    }
+    return count;
+#endif
+}
+
 /*
  * Count destinations reachable before considering check legality. Friendly
  * occupied squares stop sliders and are excluded; enemy occupied squares are
  * included as potential captures. This cheap feature is not move generation.
  */
 static int mobility_count(const Board *board, int square, int piece, int color) {
-    static const int knight_steps[8][2] = {{1,2},{2,1},{2,-1},{1,-2},{-1,-2},{-2,-1},{-2,1},{-1,2}};
-    int file = square & 7, rank = square >> 3, count = 0;
-    if (piece == PIECE_KNIGHT) {
-        for (size_t i = 0; i < sizeof(knight_steps) / sizeof(knight_steps[0]); ++i) {
-            int f = file + knight_steps[i][0], r = rank + knight_steps[i][1];
-            if (f >= 0 && f < 8 && r >= 0 && r < 8 &&
-                (!board->squares[r * 8 + f] || (board->squares[r * 8 + f] > 0) != (color == CHESS_WHITE))) ++count;
-        }
-        return count;
-    }
-    for (int df = -1; df <= 1; ++df) for (int dr = -1; dr <= 1; ++dr) {
-        if (!df && !dr) continue;
-        bool diagonal = df != 0 && dr != 0;
-        if (piece == PIECE_BISHOP && !diagonal) continue;
-        if (piece == PIECE_ROOK && diagonal) continue;
-        int f = file + df, r = rank + dr;
-        while (f >= 0 && f < 8 && r >= 0 && r < 8) {
-            int8_t target = board->squares[r * 8 + f];
-            if (!target || (target > 0) != (color == CHESS_WHITE)) ++count;
-            if (target) break;
-            f += df;
-            r += dr;
-        }
-    }
-    return count;
+    uint64_t friendly = 0;
+    for (int type = PIECE_PAWN; type <= PIECE_KING; ++type)
+        friendly |= board->pieces[color][type];
+    return population_count(chess_piece_attacks(board, square, piece, color) & ~friendly);
 }
 
 /* A pawn is passed when no opposing pawn can meet it on its file or neighbors. */
@@ -123,23 +137,19 @@ static int king_square(const Board *board, int color) {
  * king, then subtract attacked neighboring squares. The taper later reduces
  * this middlegame-specific heuristic as major/minor pieces disappear.
  */
-static int king_safety_value(const Board *board, int color) {
+static int king_safety_value(const Board *board, int color, uint64_t enemy_attacks) {
     int square = king_square(board, color);
     if (square < 0) return 0;
     int file = square & 7, rank = square >> 3;
     int forward = color == CHESS_WHITE ? 1 : -1;
-    int shield = 0, attacked_neighbors = 0;
+    int shield = 0;
     int pawn = color == CHESS_WHITE ? PIECE_PAWN : -PIECE_PAWN;
     for (int df = -1; df <= 1; ++df) {
         int f = file + df, r = rank + forward;
         if (f >= 0 && f < 8 && r >= 0 && r < 8 && board->squares[r * 8 + f] == pawn) ++shield;
     }
-    for (int df = -1; df <= 1; ++df) for (int dr = -1; dr <= 1; ++dr) {
-        if (!df && !dr) continue;
-        int f = file + df, r = rank + dr;
-        if (f >= 0 && f < 8 && r >= 0 && r < 8 &&
-            chess_square_attacked(board, r * 8 + f, 1 - color)) ++attacked_neighbors;
-    }
+    uint64_t neighbors = chess_piece_attacks(board, square, PIECE_KING, color);
+    int attacked_neighbors = population_count(neighbors & enemy_attacks);
     return shield * 3 - attacked_neighbors;
 }
 
@@ -150,7 +160,13 @@ static int king_safety_value(const Board *board, int color) {
  * lane. Convert to side-to-move perspective only after the two scores blend.
  */
 int eval_position(const Board *board, const EvalConfig *config) {
+    init_piece_square_table();
     int middlegame = 0, endgame = 0, phase = 0;
+    uint64_t attacks[2] = {0, 0};
+    if (config->king_safety_weight) {
+        attacks[CHESS_WHITE] = chess_attack_map(board, CHESS_WHITE);
+        attacks[CHESS_BLACK] = chess_attack_map(board, CHESS_BLACK);
+    }
     for (int color = CHESS_WHITE; color <= CHESS_BLACK; ++color) {
         int sign = color == CHESS_WHITE ? 1 : -1;
         int bishops = 0;
@@ -159,16 +175,17 @@ int eval_position(const Board *board, const EvalConfig *config) {
             while (bits) {
                 int square = chess_lsb_index(bits);
                 bits &= bits - 1;
-                int file = square & 7, rank = square >> 3;
+                int rank = square >> 3;
                 /* Keep two score lanes so material and king placement can change with phase. */
                 middlegame += sign * (config->piece_values[piece] +
-                    config->piece_square_weight * piece_square_value(piece, file, rank, color, false));
+                    config->piece_square_weight * piece_square_table[color][0][piece][square]);
                 endgame += sign * (config->endgame_piece_values[piece] +
-                    config->piece_square_weight * piece_square_value(piece, file, rank, color, true));
+                    config->piece_square_weight * piece_square_table[color][1][piece][square]);
                 phase += config->phase_piece_weights[piece];
                 if (piece == PIECE_BISHOP) ++bishops;
-                if (piece == PIECE_KNIGHT || piece == PIECE_BISHOP ||
-                    piece == PIECE_ROOK || piece == PIECE_QUEEN) {
+                if (config->mobility_weight &&
+                    (piece == PIECE_KNIGHT || piece == PIECE_BISHOP ||
+                     piece == PIECE_ROOK || piece == PIECE_QUEEN)) {
                     int mobility = mobility_count(board, square, piece, color);
                     middlegame += sign * config->mobility_weight * mobility;
                     endgame += sign * config->mobility_weight * mobility;
@@ -188,7 +205,9 @@ int eval_position(const Board *board, const EvalConfig *config) {
             endgame += sign * config->bishop_pair_bonus;
         }
         /* Shield/exposure matters primarily in the middlegame, not bare-king endings. */
-        middlegame += sign * config->king_safety_weight * king_safety_value(board, color);
+        if (config->king_safety_weight)
+            middlegame += sign * config->king_safety_weight *
+                          king_safety_value(board, color, attacks[1 - color]);
         for (int file = 0; file < 8; ++file) {
             int pawns = 0;
             for (int rank = 0; rank < 8; ++rank)

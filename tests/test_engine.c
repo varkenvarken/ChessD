@@ -109,6 +109,104 @@ static void test_incremental_derived_state(void) {
     assert_incremental_moves(&board, MOVE_CAPTURE, true);
 }
 
+static bool reference_square_attacked(const Board *board, int square, int by_side) {
+    int file = square & 7, rank = square >> 3;
+    int pawn_rank = rank + (by_side == CHESS_WHITE ? -1 : 1);
+    for (int file_delta = -1; file_delta <= 1; file_delta += 2) {
+        int pawn_file = file + file_delta;
+        if (pawn_file >= 0 && pawn_file < 8 && pawn_rank >= 0 && pawn_rank < 8 &&
+            board->squares[pawn_rank * 8 + pawn_file] ==
+                (by_side == CHESS_WHITE ? PIECE_PAWN : -PIECE_PAWN))
+            return true;
+    }
+
+    static const int knight_offsets[8][2] = {
+        {1,2},{2,1},{2,-1},{1,-2},{-1,-2},{-2,-1},{-2,1},{-1,2}
+    };
+    for (int i = 0; i < 8; ++i) {
+        int knight_file = file + knight_offsets[i][0];
+        int knight_rank = rank + knight_offsets[i][1];
+        if (knight_file >= 0 && knight_file < 8 &&
+            knight_rank >= 0 && knight_rank < 8 &&
+            board->squares[knight_rank * 8 + knight_file] ==
+                (by_side == CHESS_WHITE ? PIECE_KNIGHT : -PIECE_KNIGHT))
+            return true;
+    }
+
+    for (int file_delta = -1; file_delta <= 1; ++file_delta) {
+        for (int rank_delta = -1; rank_delta <= 1; ++rank_delta) {
+            if (!file_delta && !rank_delta) continue;
+            int target_file = file + file_delta;
+            int target_rank = rank + rank_delta;
+            int distance = 1;
+            while (target_file >= 0 && target_file < 8 &&
+                   target_rank >= 0 && target_rank < 8) {
+                int8_t piece = board->squares[target_rank * 8 + target_file];
+                if (piece) {
+                    if ((piece > 0) == (by_side == CHESS_WHITE)) {
+                        int type = piece < 0 ? -piece : piece;
+                        if (distance == 1 && type == PIECE_KING) return true;
+                        if (type == PIECE_QUEEN ||
+                            ((file_delta == 0 || rank_delta == 0) && type == PIECE_ROOK) ||
+                            ((file_delta != 0 && rank_delta != 0) && type == PIECE_BISHOP))
+                            return true;
+                    }
+                    break;
+                }
+                target_file += file_delta;
+                target_rank += rank_delta;
+                ++distance;
+            }
+        }
+    }
+    return false;
+}
+
+static void assert_attack_map_matches_queries(const Board *board) {
+    for (int side = CHESS_WHITE; side <= CHESS_BLACK; ++side) {
+        uint64_t attacks = chess_attack_map(board, side);
+        for (int square = 0; square < 64; ++square) {
+            bool expected = reference_square_attacked(board, square, side);
+            bool actual = (attacks & (UINT64_C(1) << square)) != 0;
+            assert(chess_square_attacked(board, square, side) == expected);
+            assert(actual == expected);
+        }
+    }
+}
+
+static void test_attack_maps(void) {
+    static const char *fens[] = {
+        "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+        "r3k2r/p1ppqpb1/bn2pnp1/2pP4/1p2P3/2N2N2/PPQ1BPPP/R1B1K2R w KQkq - 0 1",
+        "4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 1",
+        "7k/2p5/3p4/3P4/8/5K2/8/8 w - - 0 1",
+        "1r2k3/P7/8/8/8/8/8/4K3 w - - 0 1",
+    };
+    Board board;
+    for (size_t i = 0; i < sizeof(fens) / sizeof(fens[0]); ++i) {
+        assert(chess_parse_fen(&board, fens[i]));
+        assert_attack_map_matches_queries(&board);
+    }
+}
+
+static void test_evaluation_regression_scores(void) {
+    static const char *fens[] = {
+        "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+        "r3k2r/p1ppqpb1/bn2pnp1/2pP4/1p2P3/2N2N2/PPQ1BPPP/R1B1K2R w KQkq - 0 1",
+        "r3k2r/p1ppqpb1/bn2pnp1/2pP4/1p2P3/2N2N2/PPQ1BPPP/R1B1K2R b KQkq - 0 1",
+        "7k/2p5/3p4/3P4/8/5K2/8/8 w - - 0 1",
+        "4k3/8/8/8/3N4/2B5/8/4K2R b - - 0 1",
+    };
+    static const int expected_scores[] = {0, -116, 116, -26, -1385};
+    EvalConfig eval;
+    eval_default_config(&eval);
+    Board board;
+    for (size_t i = 0; i < sizeof(fens) / sizeof(fens[0]); ++i) {
+        assert(chess_parse_fen(&board, fens[i]));
+        assert(eval_position(&board, &eval) == expected_scores[i]);
+    }
+}
+
 static void test_fen_and_eval(void) {
     Board board;
     assert(chess_parse_fen(&board, "4k3/8/8/8/8/8/8/2B1KB2 w - - 0 1"));
@@ -324,6 +422,8 @@ int main(void) {
     test_perft();
     test_state_restore();
     test_incremental_derived_state();
+    test_attack_maps();
+    test_evaluation_regression_scores();
     test_fen_and_eval();
     test_configuration();
     test_evaluation_features();

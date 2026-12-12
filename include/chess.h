@@ -74,7 +74,19 @@ static inline int chess_lsb_index(uint64_t bits) {
     return square;
 #endif
 }
+/* Uses current board-derived state; invalid arguments return false. */
 bool chess_square_attacked(const Board *board, int square, int by_side);
+/*
+ * Return the attacks from square for piece_type and side. Attacks include the
+ * first occupied square on slider rays and do not filter pins or move legality.
+ * Requires current board-derived state; invalid arguments return zero.
+ */
+uint64_t chess_piece_attacks(const Board *board, int square, int piece_type, int side);
+/*
+ * Return the union of attacks by side. Requires current board-derived state;
+ * invalid arguments return zero.
+ */
+uint64_t chess_attack_map(const Board *board, int side);
 bool chess_in_check(const Board *board, int side);
 void chess_generate_legal(Board *board, MoveList *moves);
 /* Applies a generated legal move and records reversible state in undo. */
