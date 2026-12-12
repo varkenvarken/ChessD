@@ -39,6 +39,7 @@ static void test_state_restore(void) {
         assert(memcmp(board.history, original.history, sizeof(board.history)) == 0);
         assert(memcmp(board.squares, original.squares, sizeof(board.squares)) == 0);
         assert(memcmp(board.pieces, original.pieces, sizeof(board.pieces)) == 0);
+        assert(board.occupied == original.occupied);
     }
 }
 
@@ -47,6 +48,7 @@ static void assert_derived_state_matches(const Board *board) {
     chess_recompute_derived_state(&rebuilt);
     assert(board->hash == rebuilt.hash);
     assert(memcmp(board->pieces, rebuilt.pieces, sizeof(board->pieces)) == 0);
+    assert(board->occupied == rebuilt.occupied);
 }
 
 static void assert_board_state_matches(const Board *board, const Board *expected) {
@@ -60,6 +62,7 @@ static void assert_board_state_matches(const Board *board, const Board *expected
     assert(board->history_head == expected->history_head);
     assert(memcmp(board->squares, expected->squares, sizeof(board->squares)) == 0);
     assert(memcmp(board->pieces, expected->pieces, sizeof(board->pieces)) == 0);
+    assert(board->occupied == expected->occupied);
     assert(memcmp(board->history, expected->history, sizeof(board->history)) == 0);
 }
 
@@ -162,6 +165,65 @@ static bool reference_square_attacked(const Board *board, int square, int by_sid
     return false;
 }
 
+static uint64_t reference_slider_attacks(const Board *board, int square,
+                                         bool diagonal, bool orthogonal) {
+    uint64_t attacks = 0;
+    int file = square & 7, rank = square >> 3;
+    for (int file_delta = -1; file_delta <= 1; ++file_delta) {
+        for (int rank_delta = -1; rank_delta <= 1; ++rank_delta) {
+            if (!file_delta && !rank_delta) continue;
+            bool is_diagonal = file_delta != 0 && rank_delta != 0;
+            if ((is_diagonal && !diagonal) || (!is_diagonal && !orthogonal)) continue;
+            int target_file = file + file_delta, target_rank = rank + rank_delta;
+            while (target_file >= 0 && target_file < 8 &&
+                   target_rank >= 0 && target_rank < 8) {
+                int target = target_rank * 8 + target_file;
+                attacks |= UINT64_C(1) << target;
+                if (board->squares[target]) break;
+                target_file += file_delta;
+                target_rank += rank_delta;
+            }
+        }
+    }
+    return attacks;
+}
+
+static void test_slider_attacks_all_ray_blockers(void) {
+    static const int file_deltas[8] = {1, 1, 0, -1, -1, -1, 0, 1};
+    static const int rank_deltas[8] = {0, 1, 1, 1, 0, -1, -1, -1};
+    for (int square = 0; square < 64; ++square) {
+        int file = square & 7, rank = square >> 3;
+        for (int direction = 0; direction < 8; ++direction) {
+            int ray_squares[7], ray_length = 0;
+            int target_file = file + file_deltas[direction];
+            int target_rank = rank + rank_deltas[direction];
+            while (target_file >= 0 && target_file < 8 &&
+                   target_rank >= 0 && target_rank < 8) {
+                ray_squares[ray_length++] = target_rank * 8 + target_file;
+                target_file += file_deltas[direction];
+                target_rank += rank_deltas[direction];
+            }
+            for (unsigned subset = 0; subset < (1u << ray_length); ++subset) {
+                Board board = {0};
+                board.ep_square = -1;
+                board.fullmove_number = 1;
+                for (int i = 0; i < ray_length; ++i) {
+                    if (subset & (1u << i))
+                        board.squares[ray_squares[i]] =
+                            (i & 1) ? PIECE_PAWN : -PIECE_PAWN;
+                }
+                chess_recompute_derived_state(&board);
+                assert(chess_piece_attacks(&board, square, PIECE_BISHOP, CHESS_WHITE) ==
+                       reference_slider_attacks(&board, square, true, false));
+                assert(chess_piece_attacks(&board, square, PIECE_ROOK, CHESS_WHITE) ==
+                       reference_slider_attacks(&board, square, false, true));
+                assert(chess_piece_attacks(&board, square, PIECE_QUEEN, CHESS_WHITE) ==
+                       reference_slider_attacks(&board, square, true, true));
+            }
+        }
+    }
+}
+
 static void assert_attack_map_matches_queries(const Board *board) {
     for (int side = CHESS_WHITE; side <= CHESS_BLACK; ++side) {
         uint64_t attacks = chess_attack_map(board, side);
@@ -222,6 +284,8 @@ static void test_fen_and_eval(void) {
            (UINT64_C(1) << 28));
     assert(!(rebuilt.pieces[CHESS_WHITE][PIECE_BISHOP] &
              (UINT64_C(1) << 37)));
+    assert(rebuilt.occupied & (UINT64_C(1) << 28));
+    assert(!(rebuilt.occupied & (UINT64_C(1) << 37)));
     EvalConfig eval;
     eval_default_config(&eval);
     int with_pair = eval_position(&board, &eval);
@@ -422,6 +486,7 @@ int main(void) {
     test_perft();
     test_state_restore();
     test_incremental_derived_state();
+    test_slider_attacks_all_ray_blockers();
     test_attack_maps();
     test_evaluation_regression_scores();
     test_fen_and_eval();

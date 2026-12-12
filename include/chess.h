@@ -16,13 +16,14 @@ typedef struct {
 } Move;
 
 /*
- * squares is the authoritative representation. pieces and hash are derived
- * caches and must be recomputed after direct edits to squares, castling,
- * en-passant, or side_to_move with chess_recompute_derived_state().
+ * squares is the authoritative representation. pieces, occupied, and hash are
+ * derived caches and must be recomputed after direct edits to squares,
+ * castling, en-passant, or side_to_move with chess_recompute_derived_state().
  * history is a circular list of hashes for repetition checks.
  */
 typedef struct {
     uint64_t pieces[2][7];
+    uint64_t occupied;
     int8_t squares[64];
     int side_to_move;
     uint8_t castling;
@@ -56,7 +57,7 @@ void chess_start_position(Board *board);
 bool chess_parse_fen(Board *board, const char *fen);
 /* Writes a FEN record. Returns false and leaves no valid record when capacity is insufficient. */
 bool chess_write_fen(const Board *board, char *out, size_t capacity);
-/* Rebuilds pieces and hash from the authoritative squares plus position fields. */
+/* Rebuilds pieces, occupancy, and hash from squares and position fields. */
 void chess_recompute_derived_state(Board *board);
 /* Backward-compatible alias for chess_recompute_derived_state. */
 void chess_rebuild(Board *board);

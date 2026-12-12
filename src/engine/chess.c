@@ -8,6 +8,12 @@
 static uint64_t zobrist_piece[2][7][64], zobrist_castle[16], zobrist_ep[8], zobrist_side;
 static bool zobrist_ready;
 static uint64_t pawn_attacks[2][64], knight_attacks[64], king_attacks[64];
+enum { RAY_EAST, RAY_NORTH_EAST, RAY_NORTH, RAY_NORTH_WEST,
+       RAY_WEST, RAY_SOUTH_WEST, RAY_SOUTH, RAY_SOUTH_EAST, RAY_COUNT };
+static const int ray_file_delta[RAY_COUNT] = {1, 1, 0, -1, -1, -1, 0, 1};
+static const int ray_rank_delta[RAY_COUNT] = {0, 1, 1, 1, 0, -1, -1, -1};
+static const int ray_square_step[RAY_COUNT] = {1, 9, 8, 7, -1, -9, -8, -7};
+static uint64_t directional_rays[64][RAY_COUNT];
 static bool attack_tables_ready;
 
 static void init_attack_tables(void) {
@@ -41,6 +47,17 @@ static void init_attack_tables(void) {
             if (rank > 0)
                 pawn_attacks[CHESS_BLACK][square] |= UINT64_C(1) << ((rank - 1) * 8 + target_file);
         }
+        for (int direction = 0; direction < RAY_COUNT; ++direction) {
+            int target_file = file + ray_file_delta[direction];
+            int target_rank = rank + ray_rank_delta[direction];
+            while (target_file >= 0 && target_file < 8 &&
+                   target_rank >= 0 && target_rank < 8) {
+                directional_rays[square][direction] |=
+                    UINT64_C(1) << (target_rank * 8 + target_file);
+                target_file += ray_file_delta[direction];
+                target_rank += ray_rank_delta[direction];
+            }
+        }
     }
     attack_tables_ready = true;
 }
@@ -70,14 +87,31 @@ static void init_zobrist(void) {
 static int color_of(int8_t piece) { return piece > 0 ? CHESS_WHITE : CHESS_BLACK; }
 static int type_of(int8_t piece) { return piece < 0 ? -piece : piece; }
 
+static int chess_msb_index_nonzero(uint64_t bits) {
+#if defined(__GNUC__) || defined(__clang__)
+    return 63 - __builtin_clzll(bits);
+#else
+    int square = -1;
+    while (bits) {
+        bits >>= 1;
+        ++square;
+    }
+    return square;
+#endif
+}
+
 static void set_square_piece(Board *board, int square, int8_t piece) {
     int8_t previous = board->squares[square];
     if (previous == piece) return;
     uint64_t bit = UINT64_C(1) << square;
-    if (previous)
+    if (previous) {
         board->pieces[color_of(previous)][type_of(previous)] &= ~bit;
-    if (piece)
+        board->occupied &= ~bit;
+    }
+    if (piece) {
         board->pieces[color_of(piece)][type_of(piece)] |= bit;
+        board->occupied |= bit;
+    }
     board->squares[square] = piece;
 }
 
@@ -95,9 +129,14 @@ void chess_recompute_derived_state(Board *board) {
     if (!board) return;
     init_attack_tables();
     memset(board->pieces, 0, sizeof(board->pieces));
+    board->occupied = 0;
     for (int square = 0; square < 64; ++square) {
         int8_t piece = board->squares[square];
-        if (piece) board->pieces[color_of(piece)][type_of(piece)] |= UINT64_C(1) << square;
+        if (piece) {
+            uint64_t bit = UINT64_C(1) << square;
+            board->pieces[color_of(piece)][type_of(piece)] |= bit;
+            board->occupied |= bit;
+        }
     }
     init_zobrist();
     uint64_t hash = zobrist_castle[board->castling];
@@ -257,37 +296,34 @@ bool chess_write_fen(const Board *board, char *out, size_t capacity) {
     return true;
 }
 
-static uint64_t slider_attacks_from(const Board *board, int square,
+static uint64_t slider_attacks_from(uint64_t occupied, int square,
                                     bool diagonal, bool orthogonal) {
     uint64_t attacks = 0;
-    int file = square & 7, rank = square >> 3;
-    for (int file_delta = -1; file_delta <= 1; ++file_delta) {
-        for (int rank_delta = -1; rank_delta <= 1; ++rank_delta) {
-            if (!file_delta && !rank_delta) continue;
-            bool is_diagonal = file_delta != 0 && rank_delta != 0;
-            if ((is_diagonal && !diagonal) || (!is_diagonal && !orthogonal)) continue;
-            int target_file = file + file_delta, target_rank = rank + rank_delta;
-            while (target_file >= 0 && target_file < 8 &&
-                   target_rank >= 0 && target_rank < 8) {
-                int target = target_rank * 8 + target_file;
-                attacks |= UINT64_C(1) << target;
-                if (board->squares[target]) break;
-                target_file += file_delta;
-                target_rank += rank_delta;
-            }
+    for (int direction = 0; direction < RAY_COUNT; ++direction) {
+        bool is_diagonal = ray_file_delta[direction] != 0 &&
+                           ray_rank_delta[direction] != 0;
+        if ((is_diagonal && !diagonal) || (!is_diagonal && !orthogonal)) continue;
+        uint64_t ray = directional_rays[square][direction];
+        uint64_t blockers = ray & occupied;
+        if (blockers) {
+            int blocker = ray_square_step[direction] > 0
+                ? chess_lsb_index(blockers)
+                : chess_msb_index_nonzero(blockers);
+            ray &= ~directional_rays[blocker][direction];
         }
+        attacks |= ray;
     }
     return attacks;
 }
 
-static uint64_t piece_attacks_from(const Board *board, int square,
+static uint64_t piece_attacks_from(uint64_t occupied, int square,
                                    int piece_type, int side) {
     switch (piece_type) {
         case PIECE_PAWN: return pawn_attacks[side][square];
         case PIECE_KNIGHT: return knight_attacks[square];
-        case PIECE_BISHOP: return slider_attacks_from(board, square, true, false);
-        case PIECE_ROOK: return slider_attacks_from(board, square, false, true);
-        case PIECE_QUEEN: return slider_attacks_from(board, square, true, true);
+        case PIECE_BISHOP: return slider_attacks_from(occupied, square, true, false);
+        case PIECE_ROOK: return slider_attacks_from(occupied, square, false, true);
+        case PIECE_QUEEN: return slider_attacks_from(occupied, square, true, true);
         case PIECE_KING: return king_attacks[square];
         default: return 0;
     }
@@ -297,7 +333,7 @@ uint64_t chess_piece_attacks(const Board *board, int square, int piece_type, int
     if (!board || square < 0 || square >= 64 ||
         side < CHESS_WHITE || side > CHESS_BLACK)
         return 0;
-    return piece_attacks_from(board, square, piece_type, side);
+    return piece_attacks_from(board->occupied, square, piece_type, side);
 }
 
 uint64_t chess_attack_map(const Board *board, int side) {
@@ -308,7 +344,7 @@ uint64_t chess_attack_map(const Board *board, int side) {
         while (pieces) {
             int square = chess_lsb_index(pieces);
             pieces &= pieces - 1;
-            attacks |= piece_attacks_from(board, square, piece, side);
+            attacks |= piece_attacks_from(board->occupied, square, piece, side);
         }
     }
     return attacks;
@@ -324,10 +360,10 @@ bool chess_square_attacked(const Board *board, int square, int by_side) {
     if (king_attacks[square] & board->pieces[by_side][PIECE_KING]) return true;
     uint64_t orthogonal = board->pieces[by_side][PIECE_ROOK] |
                           board->pieces[by_side][PIECE_QUEEN];
-    if (slider_attacks_from(board, square, false, true) & orthogonal) return true;
+    if (slider_attacks_from(board->occupied, square, false, true) & orthogonal) return true;
     uint64_t diagonal = board->pieces[by_side][PIECE_BISHOP] |
                        board->pieces[by_side][PIECE_QUEEN];
-    return (slider_attacks_from(board, square, true, false) & diagonal) != 0;
+    return (slider_attacks_from(board->occupied, square, true, false) & diagonal) != 0;
 }
 
 bool chess_in_check(const Board *board, int side) {

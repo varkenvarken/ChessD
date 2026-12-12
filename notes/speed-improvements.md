@@ -1,12 +1,14 @@
 # Engine speed improvement opportunities
 
 This is a source-level performance review of `src/engine/` originally written
-at commit `7692089`, with snapshots taken before and after the incremental
-board-state update. The original profile (before that update) captured about
-95 seconds and 9K `cpu/cycles:P` samples on an AMD Ryzen 7 7700X. The refreshed
-`build/perf.data` was captured on 2026-12-12 after the state update but before
-the attack/evaluation changes below: about 43.9 seconds, 4K samples, and no
-lost samples on the same CPU. The profile header does not record the search
+at commit `7692089`, with snapshots before and after the incremental
+board-state and attack/evaluation changes. The original profile (before the
+state update) captured about 95 seconds and 9K `cpu/cycles:P` samples on an
+AMD Ryzen 7 7700X. A refreshed profile after the state update captured about
+43.9 seconds and 4K samples, before attack/evaluation changes. The latest
+`build/perf.data` was captured on 2026-12-12 after those changes and before
+the occupancy-based ray implementation: about 38.4 seconds, 3K samples, and
+no lost samples on the same CPU. The profile header does not record search
 depth. These samples rank hot functions for their respective workloads; they
 do not prove a speedup. Retest with repeatable perft and fixed-position or
 fixed-node searches before keeping optimizations.
@@ -29,8 +31,8 @@ flat percentages. In particular, the low direct `chess_make` and
 `chess_generate_legal` figures do not discount the rebuild cost attributed to
 the inlined helper.
 
-Refreshed flat self-sample attribution, after incremental board-state updates
-and before attack/evaluation changes:
+First refreshed flat self-sample attribution, after incremental board-state
+updates and before attack/evaluation changes:
 
 | Symbol | Samples | Notes |
 | --- | ---: | --- |
@@ -41,15 +43,26 @@ and before attack/evaluation changes:
 | `chess_make` / `chess_unmake` | 3.70% / 1.59% | Incremental state maintenance. |
 | `search_stopped` | 0.25% | Still not a priority. |
 
+Latest flat self-sample attribution, after attack/evaluation changes and before
+occupancy-based rays:
+
+| Symbol | Samples |
+| --- | ---: |
+| `slider_attacks_from` | 39.04% |
+| `eval_position` | 29.56% |
+| `chess_generate_legal` / `chess_make` | 5.12% / 4.96% |
+| `piece_attacks_from` / `chess_attack_map` | 4.73% / 2.67% |
+| `chess_square_attacked` | 1.83% |
+
 ## Profile-guided follow-ups
 
 1. **Incrementally maintain derived board state (implemented; profiled
-   bottleneck).** [`chess_make`](../src/engine/chess.c#L340) and
-   [`chess_unmake`](../src/engine/chess.c#L391) now update piece bitboards for
+   bottleneck).** [`chess_make`](../src/engine/chess.c#L376) and
+   [`chess_unmake`](../src/engine/chess.c#L427) now update piece bitboards for
    only the changed squares; make also updates
    piece, side, castling, and en-passant Zobrist keys incrementally, while
    unmake restores the saved hash. The previous full rebuild in
-   [`chess_recompute_derived_state`](../src/engine/chess.c#L94) accounted for
+   [`chess_recompute_derived_state`](../src/engine/chess.c#L128) accounted for
    50.97% of baseline sampled cycles and remains available as a test oracle.
    The depth-7, 32-position suite measured 1,136,836 average NPS after the
    change, versus 473,109 in the saved pre-change run (about 2.4x). This is one
@@ -59,23 +72,30 @@ and before attack/evaluation changes:
    en-passant, castling, promotions, and pawn double moves.
 
 2. **Reduce make/unmake overhead in legal-move filtering.**
-   [`chess_generate_legal`](../src/engine/chess.c#L553) still generates all
+   [`chess_generate_legal`](../src/engine/chess.c#L589) still generates all
    pseudo-legal moves, makes each, tests check, and unmakes it. Its refreshed
    self-sample count was 4.67%, so check/pin masks remain a later candidate.
    Preserve special handling for en-passant discovered checks and king moves,
    and verify against the existing perft positions.
 
 3. **Precompute and share attack data (implemented; profiled).**
-   [`chess_piece_attacks`](../src/engine/chess.c#L296) and
-   [`chess_attack_map`](../src/engine/chess.c#L303) share precomputed pawn,
-   knight, and king masks plus occupancy-aware slider rays. Legal attack
-   queries in [`chess_square_attacked`](../src/engine/chess.c#L317) use the
-   same masks and slider-ray helper. [`mobility_count`](../src/engine/eval.c#L108)
-   uses per-piece attack sets, while [`king_safety_value`](../src/engine/eval.c#L140)
-   counts attacked king neighbors from a side attack map instead of issuing
-   separate square queries. Tests compare every square in both sides' attack
-   maps against the previous square-query algorithm across representative
-   positions and retain the perft checks.
+   [`chess_piece_attacks`](../src/engine/chess.c#L332) and
+   [`chess_attack_map`](../src/engine/chess.c#L339) share precomputed pawn,
+   knight, king, and directional-ray masks. `Board.occupied` is maintained
+   alongside piece bitboards, and [`slider_attacks_from`](../src/engine/chess.c#L299)
+   now finds the nearest blocker with a bit scan instead of walking mailbox
+   squares. Legal attack queries in
+   [`chess_square_attacked`](../src/engine/chess.c#L353), mobility, and king
+   safety reuse this path. Tests compare all blocker subsets along every ray
+   against the previous mailbox algorithm, and retain attack-map, perft, and
+   make/unmake checks. The depth-7, 32-position benchmark measured 1,501,135
+   average NPS, versus 1,254,077 before this ray change (about 19.7% faster;
+   one run per version). A depth-8 follow-up profile captured 3,373 samples
+   over 33.9 seconds, with `slider_attacks_from` at 32.44% and `eval_position`
+   at 33.56%. The earlier profile's search depth is unavailable, so those
+   percentages are not a controlled before/after comparison. If slider rays
+   remain the next target, compare a magic-bitboard lookup path against this
+   portable implementation before considering a BMI2-specific path.
 
 4. **Precompute piece-square values (implemented; profiled).**
    [`eval_position`](../src/engine/eval.c#L162) reads both phase values from a
@@ -106,7 +126,7 @@ and before attack/evaluation changes:
 ## Lower-risk / measure-first opportunities
 
 7. **Iterate set bits instead of testing all 64 source squares.**
-   [`generate_pseudo`](../src/engine/chess.c#L537) visits every square and
+   [`generate_pseudo`](../src/engine/chess.c#L573) visits every square and
    filters by piece/color. Iterating the side's piece bitboards with
    `__builtin_ctzll` and clearing the low bit avoids empty-square checks.
    Retain the mailbox for cheap occupancy and piece lookups where it remains
