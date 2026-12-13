@@ -67,6 +67,39 @@ that attack generation is still a major standalone cost.
 
 ## Profile-guided follow-ups
 
+## Implemented 2026-12-13: lookup, evaluator, and move-generation steps
+
+The following changes were implemented and benchmarked one at a time using
+`make benchmark BENCHMARK_DEPTH=7` on the 32-position fixed-depth suite. The
+baseline in this sequence was the current pre-change build, measured before
+the first edit.
+
+| Step | Phase NPS: opening | middlegame | endgame | Average | Average change |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Baseline (portable rays) | 1,483,906 | 1,591,385 | 1,651,739 | 1,516,140 | - |
+| 1. Sliding-attack lookup tables | 1,989,356 | 2,111,531 | 1,744,381 | 2,025,956 | +33.6% |
+| 2. Reusable friendly occupancy / pawn bitboards | 2,136,149 | 2,267,344 | 1,721,230 | 2,175,306 | +7.4% from step 1 |
+| 3. Bitboard source iteration / slider move generation | 2,216,786 | 2,336,077 | 1,836,992 | 2,256,854 | +3.8% from step 2 |
+
+The cumulative measured average gain was 48.9% over the pre-change baseline.
+These are repeat runs on one machine and should be treated as speed evidence,
+not tournament Elo evidence. `make test` passed after each implementation step,
+including the existing complete ray/blocker subset, perft, make/unmake,
+deterministic benchmark, and UCI protocol coverage.
+
+Implementation details:
+
+- Sliding attacks now use precomputed bishop and rook blocker-subset tables.
+  BMI2 `PEXT` is selected on supported CPUs; the C11 fallback compresses the
+  relevant occupancy mask to the same table index.
+- Evaluation caches each side's friendly piece occupancy once per leaf and
+  uses pawn bitboards for doubled/isolated-file counts. Passed-pawn work is
+  skipped when the configured bonus is zero.
+- Pseudo-legal source iteration visits the side's occupied piece bitboards in
+  board-square order instead of scanning all 64 squares. Slider move
+  destinations come directly from the precomputed attack tables and are filtered
+  against friendly occupancy.
+
 The latest profile changes the top priority ranking:
 
 1. **Use a faster sliding-attack lookup for the current ray bottleneck.**

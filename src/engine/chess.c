@@ -14,7 +14,12 @@ static const int ray_file_delta[RAY_COUNT] = {1, 1, 0, -1, -1, -1, 0, 1};
 static const int ray_rank_delta[RAY_COUNT] = {0, 1, 1, 1, 0, -1, -1, -1};
 static const int ray_square_step[RAY_COUNT] = {1, 9, 8, 7, -1, -9, -8, -7};
 static uint64_t directional_rays[64][RAY_COUNT];
+static uint64_t bishop_masks[64], rook_masks[64];
+static uint64_t bishop_attacks[64][512];
+static uint64_t rook_attacks[64][4096];
 static bool attack_tables_ready;
+
+static int chess_msb_index_nonzero(uint64_t bits);
 
 static void init_attack_tables(void) {
     if (attack_tables_ready) return;
@@ -57,6 +62,85 @@ static void init_attack_tables(void) {
                 target_file += ray_file_delta[direction];
                 target_rank += ray_rank_delta[direction];
             }
+        }
+    }
+    for (int square = 0; square < 64; ++square) {
+        for (int direction = 0; direction < RAY_COUNT; ++direction) {
+            bool diagonal = ray_file_delta[direction] != 0 &&
+                            ray_rank_delta[direction] != 0;
+            uint64_t ray = directional_rays[square][direction];
+            if (!ray) continue;
+            int blocker = ray_square_step[direction] > 0
+                ? chess_lsb_index(ray)
+                : chess_msb_index_nonzero(ray);
+            while (blocker >= 0) {
+                int blocker_file = blocker & 7, blocker_rank = blocker >> 3;
+                int next_file = blocker_file + ray_file_delta[direction];
+                int next_rank = blocker_rank + ray_rank_delta[direction];
+                if (next_file < 0 || next_file >= 8 ||
+                    next_rank < 0 || next_rank >= 8)
+                    break;
+                uint64_t bit = UINT64_C(1) << blocker;
+                if (diagonal) bishop_masks[square] |= bit;
+                else rook_masks[square] |= bit;
+                blocker = next_file + next_rank * 8;
+            }
+        }
+        uint64_t bishop_mask = bishop_masks[square];
+        uint64_t rook_mask = rook_masks[square];
+        uint64_t bishop_variations = UINT64_C(1) <<
+            __builtin_popcountll(bishop_mask);
+        uint64_t rook_variations = UINT64_C(1) <<
+            __builtin_popcountll(rook_mask);
+        for (uint64_t subset = 0; subset < bishop_variations; ++subset) {
+            uint64_t occupied = 0, remaining = bishop_mask;
+            int bit_index = 0;
+            while (remaining) {
+                uint64_t bit = remaining & -remaining;
+                remaining &= remaining - 1;
+                if (subset & (UINT64_C(1) << bit_index)) occupied |= bit;
+                ++bit_index;
+            }
+            uint64_t attacks = 0;
+            for (int direction = 0; direction < RAY_COUNT; ++direction) {
+                if (ray_file_delta[direction] == 0 ||
+                    ray_rank_delta[direction] == 0) continue;
+                uint64_t ray = directional_rays[square][direction];
+                uint64_t blockers = ray & occupied;
+                if (blockers) {
+                    int blocker_square = ray_square_step[direction] > 0
+                        ? chess_lsb_index(blockers)
+                        : chess_msb_index_nonzero(blockers);
+                    ray &= ~directional_rays[blocker_square][direction];
+                }
+                attacks |= ray;
+            }
+            bishop_attacks[square][subset] = attacks;
+        }
+        for (uint64_t subset = 0; subset < rook_variations; ++subset) {
+            uint64_t occupied = 0, remaining = rook_mask;
+            int bit_index = 0;
+            while (remaining) {
+                uint64_t bit = remaining & -remaining;
+                remaining &= remaining - 1;
+                if (subset & (UINT64_C(1) << bit_index)) occupied |= bit;
+                ++bit_index;
+            }
+            uint64_t attacks = 0;
+            for (int direction = 0; direction < RAY_COUNT; ++direction) {
+                if (ray_file_delta[direction] != 0 &&
+                    ray_rank_delta[direction] != 0) continue;
+                uint64_t ray = directional_rays[square][direction];
+                uint64_t blockers = ray & occupied;
+                if (blockers) {
+                    int blocker_square = ray_square_step[direction] > 0
+                        ? chess_lsb_index(blockers)
+                        : chess_msb_index_nonzero(blockers);
+                    ray &= ~directional_rays[blocker_square][direction];
+                }
+                attacks |= ray;
+            }
+            rook_attacks[square][subset] = attacks;
         }
     }
     attack_tables_ready = true;
@@ -298,20 +382,69 @@ bool chess_write_fen(const Board *board, char *out, size_t capacity) {
 
 static uint64_t slider_attacks_from(uint64_t occupied, int square,
                                     bool diagonal, bool orthogonal) {
+    init_attack_tables();
     uint64_t attacks = 0;
-    for (int direction = 0; direction < RAY_COUNT; ++direction) {
-        bool is_diagonal = ray_file_delta[direction] != 0 &&
-                           ray_rank_delta[direction] != 0;
-        if ((is_diagonal && !diagonal) || (!is_diagonal && !orthogonal)) continue;
-        uint64_t ray = directional_rays[square][direction];
-        uint64_t blockers = ray & occupied;
-        if (blockers) {
-            int blocker = ray_square_step[direction] > 0
-                ? chess_lsb_index(blockers)
-                : chess_msb_index_nonzero(blockers);
-            ray &= ~directional_rays[blocker][direction];
+    if (diagonal) {
+        uint64_t mask = bishop_masks[square];
+        uint64_t index;
+#if defined(__GNUC__) || defined(__clang__)
+        if (__builtin_cpu_supports("bmi2")) {
+            __asm__ volatile("pextq %2, %1, %0"
+                             : "=r"(index)
+                             : "r"(occupied), "r"(mask)
+                             :);
+        } else {
+            index = 0;
+            unsigned bit_index = 0;
+            while (mask) {
+                uint64_t bit = mask & -mask;
+                if (occupied & bit) index |= UINT64_C(1) << bit_index;
+                mask &= mask - 1;
+                ++bit_index;
+            }
         }
-        attacks |= ray;
+#else
+        index = 0;
+        unsigned bit_index = 0;
+        while (mask) {
+            uint64_t bit = mask & -mask;
+            if (occupied & bit) index |= UINT64_C(1) << bit_index;
+            mask &= mask - 1;
+            ++bit_index;
+        }
+#endif
+        attacks |= bishop_attacks[square][index];
+    }
+    if (orthogonal) {
+        uint64_t mask = rook_masks[square];
+        uint64_t index;
+#if defined(__GNUC__) || defined(__clang__)
+        if (__builtin_cpu_supports("bmi2")) {
+            __asm__ volatile("pextq %2, %1, %0"
+                             : "=r"(index)
+                             : "r"(occupied), "r"(mask)
+                             :);
+        } else {
+            index = 0;
+            unsigned bit_index = 0;
+            while (mask) {
+                uint64_t bit = mask & -mask;
+                if (occupied & bit) index |= UINT64_C(1) << bit_index;
+                mask &= mask - 1;
+                ++bit_index;
+            }
+        }
+#else
+        index = 0;
+        unsigned bit_index = 0;
+        while (mask) {
+            uint64_t bit = mask & -mask;
+            if (occupied & bit) index |= UINT64_C(1) << bit_index;
+            mask &= mask - 1;
+            ++bit_index;
+        }
+#endif
+        attacks |= rook_attacks[square][index];
     }
     return attacks;
 }
@@ -511,31 +644,15 @@ static void generate_leaper_moves(const Board *board, MoveList *list, int from, 
 }
 
 static void generate_slider_moves(const Board *board, MoveList *list, int from, int piece_type, int side) {
-    int file = from & 7;
-    int rank = from >> 3;
-    for (int file_delta = -1; file_delta <= 1; ++file_delta) {
-        for (int rank_delta = -1; rank_delta <= 1; ++rank_delta) {
-            if (!file_delta && !rank_delta) continue;
-            bool diagonal = file_delta != 0 && rank_delta != 0;
-            if (piece_type == PIECE_BISHOP && !diagonal) continue;
-            if (piece_type == PIECE_ROOK && diagonal) continue;
-            int destination_file = file + file_delta;
-            int destination_rank = rank + rank_delta;
-            while (destination_file >= 0 && destination_file < 8 &&
-                   destination_rank >= 0 && destination_rank < 8) {
-                int destination = destination_rank * 8 + destination_file;
-                int8_t occupant = board->squares[destination];
-                if (!occupant) {
-                    push(list, from, destination, 0, 0);
-                } else {
-                    if (color_of(occupant) != side)
-                        push(list, from, destination, 0, MOVE_CAPTURE);
-                    break;
-                }
-                destination_file += file_delta;
-                destination_rank += rank_delta;
-            }
-        }
+    uint64_t friendly = 0;
+    for (int type = PIECE_PAWN; type <= PIECE_KING; ++type)
+        friendly |= board->pieces[side][type];
+    uint64_t destinations = chess_piece_attacks(board, from, piece_type, side) & ~friendly;
+    while (destinations) {
+        int destination = chess_lsb_index(destinations);
+        destinations &= destinations - 1;
+        int8_t occupant = board->squares[destination];
+        push(list, from, destination, 0, occupant ? MOVE_CAPTURE : 0);
     }
 }
 
@@ -573,9 +690,13 @@ static void generate_castling_moves(const Board *board, MoveList *list, int from
 static void generate_pseudo(const Board *board, MoveList *list) {
     list->count = 0;
     int side = board->side_to_move;
-    for (int square = 0; square < 64; ++square) {
+    uint64_t pieces = 0;
+    for (int piece_type = PIECE_PAWN; piece_type <= PIECE_KING; ++piece_type)
+        pieces |= board->pieces[side][piece_type];
+    while (pieces) {
+        int square = chess_lsb_index(pieces);
+        pieces &= pieces - 1;
         int8_t piece = board->squares[square];
-        if (!piece || color_of(piece) != side) continue;
         int piece_type = type_of(piece);
         if (piece_type == PIECE_PAWN) generate_pawn_moves(board, list, square, side);
         else if (piece_type == PIECE_KNIGHT || piece_type == PIECE_KING)

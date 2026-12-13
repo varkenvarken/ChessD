@@ -105,10 +105,8 @@ static int population_count(uint64_t bits) {
  * occupied squares stop sliders and are excluded; enemy occupied squares are
  * included as potential captures. This cheap feature is not move generation.
  */
-static int mobility_count(const Board *board, int square, int piece, int color) {
-    uint64_t friendly = 0;
-    for (int type = PIECE_PAWN; type <= PIECE_KING; ++type)
-        friendly |= board->pieces[color][type];
+static int mobility_count(const Board *board, int square, int piece, int color,
+                          uint64_t friendly) {
     return population_count(chess_piece_attacks(board, square, piece, color) & ~friendly);
 }
 
@@ -163,6 +161,10 @@ int eval_position(const Board *board, const EvalConfig *config) {
     init_piece_square_table();
     int middlegame = 0, endgame = 0, phase = 0;
     uint64_t attacks[2] = {0, 0};
+    uint64_t friendly[2] = {0, 0};
+    for (int color = CHESS_WHITE; color <= CHESS_BLACK; ++color)
+        for (int piece = PIECE_PAWN; piece <= PIECE_KING; ++piece)
+            friendly[color] |= board->pieces[color][piece];
     if (config->king_safety_weight) {
         attacks[CHESS_WHITE] = chess_attack_map(board, CHESS_WHITE);
         attacks[CHESS_BLACK] = chess_attack_map(board, CHESS_BLACK);
@@ -186,11 +188,13 @@ int eval_position(const Board *board, const EvalConfig *config) {
                 if (config->mobility_weight &&
                     (piece == PIECE_KNIGHT || piece == PIECE_BISHOP ||
                      piece == PIECE_ROOK || piece == PIECE_QUEEN)) {
-                    int mobility = mobility_count(board, square, piece, color);
+                    int mobility = mobility_count(board, square, piece, color,
+                                                  friendly[color]);
                     middlegame += sign * config->mobility_weight * mobility;
                     endgame += sign * config->mobility_weight * mobility;
                 }
-                if (piece == PIECE_PAWN && is_passed_pawn(board, square, color)) {
+                if (piece == PIECE_PAWN && config->passed_pawn_bonus != 0 &&
+                    is_passed_pawn(board, square, color)) {
                     int relative_rank = color == CHESS_WHITE ? rank : 7 - rank;
                     int advance = relative_rank - 1;
                     int bonus = config->passed_pawn_bonus * advance * advance;
@@ -209,9 +213,10 @@ int eval_position(const Board *board, const EvalConfig *config) {
             middlegame += sign * config->king_safety_weight *
                           king_safety_value(board, color, attacks[1 - color]);
         for (int file = 0; file < 8; ++file) {
-            int pawns = 0;
+            uint64_t file_mask = 0;
             for (int rank = 0; rank < 8; ++rank)
-                if (board->squares[rank * 8 + file] == (color == CHESS_WHITE ? PIECE_PAWN : -PIECE_PAWN)) ++pawns;
+                file_mask |= UINT64_C(1) << (rank * 8 + file);
+            int pawns = population_count(board->pieces[color][PIECE_PAWN] & file_mask);
             if (pawns > 1) {
                 int penalty = config->doubled_pawn_penalty * (pawns - 1);
                 middlegame -= sign * penalty;
@@ -221,8 +226,11 @@ int eval_position(const Board *board, const EvalConfig *config) {
                 bool neighbor = false;
                 for (int adjacent = file - 1; adjacent <= file + 1; adjacent += 2) {
                     if (adjacent < 0 || adjacent > 7) continue;
+                    uint64_t adjacent_mask = 0;
                     for (int rank = 0; rank < 8; ++rank)
-                        if (board->squares[rank * 8 + adjacent] == (color == CHESS_WHITE ? PIECE_PAWN : -PIECE_PAWN)) neighbor = true;
+                        adjacent_mask |= UINT64_C(1) << (rank * 8 + adjacent);
+                    if (board->pieces[color][PIECE_PAWN] & adjacent_mask)
+                        neighbor = true;
                 }
                 if (!neighbor) {
                     int penalty = config->isolated_pawn_penalty * pawns;
