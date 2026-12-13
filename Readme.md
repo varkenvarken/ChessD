@@ -32,6 +32,15 @@ each position in `scripts/benchmark_postions.fen` to depth 7 by default and
 appends the per-phase and overall nodes-per-second results to
 `benchmarks/benchmarks.csv`. Override the depth with `BENCHMARK_DEPTH`.
 
+Generate `callgraph.md` with `make callgraph`. This uses a separate
+function-instrumented engine on the 32 positions in
+`scripts/benchmark_positions.fen` at depth 7, and reports exact instrumented
+call-edge counts in a Mermaid diagram and table. The instrumented build disables
+inlining and sibling-call optimization to retain function boundaries; its
+counts describe that build and workload, not production performance. Override
+the depth (up to 7), positions, counts file, or output with `CALLGRAPH_DEPTH`,
+`CALLGRAPH_POSITIONS`, `CALLGRAPH_COUNTS`, and `CALLGRAPH_OUTPUT`.
+
 ## UCI
 
 Run `./chessd` and send standard UCI commands, for example:

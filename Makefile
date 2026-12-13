@@ -14,8 +14,13 @@ PROFILE_CFLAGS ?= $(CFLAGS) -fno-omit-frame-pointer
 BENCHMARK_DEPTH ?= 7
 BENCHMARK_POSITIONS ?= scripts/benchmark_positions.fen
 BENCHMARK_CSV ?= benchmarks/benchmarks.csv
+CALLGRAPH_DEPTH ?= 7
+CALLGRAPH_POSITIONS ?= scripts/benchmark_positions.fen
+CALLGRAPH_COUNTS ?= build/callgraph-counts.csv
+CALLGRAPH_OUTPUT ?= callgraph.md
+CALLGRAPH_CFLAGS ?= $(CFLAGS) -fno-inline -fno-optimize-sibling-calls -finstrument-functions
 
-.PHONY: all clean test coverage profile benchmark
+.PHONY: all clean test coverage profile benchmark callgraph
 
 all: build/chessd
 
@@ -34,6 +39,15 @@ build/chessd_profile: $(ENGINE) $(BOOK) $(CONFIG) src/uci/main.c
 	mkdir -p build
 	$(CC) $(CPPFLAGS) $(PROFILE_CFLAGS) $(WARNINGS) $^ -o $@ $(LDLIBS)
 
+build/callcount.o: scripts/callcount.c
+	mkdir -p build
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) -fno-instrument-functions -c $< -o $@
+
+build/chessd_callgraph: $(ENGINE) $(BOOK) $(CONFIG) src/uci/main.c build/callcount.o
+	mkdir -p build
+	$(CC) $(CPPFLAGS) $(CALLGRAPH_CFLAGS) $(WARNINGS) $(ENGINE) $(BOOK) $(CONFIG) \
+		src/uci/main.c build/callcount.o -o $@ $(LDLIBS) -no-pie
+
 profile: build/chessd_profile
 	./scripts/record_profile.sh "$(PERF)" "$<" "$(PERF_DATA)" "$(PROFILE_DEPTH)"
 
@@ -41,6 +55,11 @@ benchmark: build/chessd
 	python3 scripts/run_benchmark.py --engine "$<" \
 		--positions "$(BENCHMARK_POSITIONS)" --csv "$(BENCHMARK_CSV)" \
 		--depth "$(BENCHMARK_DEPTH)"
+
+callgraph: build/chessd_callgraph
+	python3 scripts/run_callgraph.py --engine "$<" \
+		--positions "$(CALLGRAPH_POSITIONS)" --depth "$(CALLGRAPH_DEPTH)" \
+		--counts "$(CALLGRAPH_COUNTS)" --output "$(CALLGRAPH_OUTPUT)"
 
 coverage:
 	$(MAKE) build/chessd_coverage build/test_engine_coverage
@@ -69,6 +88,7 @@ test: build/chessd build/test_engine build/test_uci_protocol
 	./build/test_uci_protocol
 	python3 tests/test_benchmark.py
 	python3 tests/test_rating.py
+	python3 tests/test_callgraph.py
 	printf 'uci\nisready\nposition startpos\ngo depth 1\nquit\n' | ./build/chessd | grep -q 'bestmove '
 
 ROUNDS ?= 500

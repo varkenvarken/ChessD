@@ -462,6 +462,8 @@ static uint64_t piece_attacks_from(uint64_t occupied, int square,
     }
 }
 
+// TODO: board is never null, so check is superfluous
+// TODO: square is guaranteed to be 0 >= square <= 63, so check is superfluous
 uint64_t chess_piece_attacks(const Board *board, int square, int piece_type, int side) {
     if (!board || square < 0 || square >= 64 ||
         side < CHESS_WHITE || side > CHESS_BLACK)
@@ -469,6 +471,8 @@ uint64_t chess_piece_attacks(const Board *board, int square, int piece_type, int
     return piece_attacks_from(board->occupied, square, piece_type, side);
 }
 
+// TODO: board is never null, so check is superfluous
+// TODO: never called with an illegal side, so check is superfluous at this level
 uint64_t chess_attack_map(const Board *board, int side) {
     if (!board || side < CHESS_WHITE || side > CHESS_BLACK) return 0;
     uint64_t attacks = 0;
@@ -483,6 +487,9 @@ uint64_t chess_attack_map(const Board *board, int side) {
     return attacks;
 }
 
+// TODO: board is never null, so check is superfluous
+// TODO: square is guaranteed to be 0 >= square <= 63, so check is superfluous
+// TODO: never called with an illegal side, so check is superfluous at this level
 bool chess_square_attacked(const Board *board, int square, int by_side) {
     if (!board || square < 0 || square >= 64 ||
         by_side < CHESS_WHITE || by_side > CHESS_BLACK)
