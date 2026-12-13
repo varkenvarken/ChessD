@@ -6,12 +6,12 @@ board-state and attack/evaluation changes. The original profile (before the
 state update) captured about 95 seconds and 9K `cpu/cycles:P` samples on an
 AMD Ryzen 7 7700X. A refreshed profile after the state update captured about
 43.9 seconds and 4K samples, before attack/evaluation changes. The latest
-`build/perf.data` was captured on 2026-12-13 after the portable
-occupancy-based ray implementation: 129.878 seconds and 12K samples, with no
-lost samples on the same AMD Ryzen 7 7700X. The profile header does not record
-search depth. These samples rank hot functions for their respective workloads;
-they do not prove a speedup. Retest with repeatable perft and fixed-position or
-fixed-node searches before keeping optimizations.
+`build/perf.data` was captured on 2026-12-13 at 13:28: 86.610 seconds and 8K
+`cpu/cycles:P` samples, with no lost samples on the same CPU. The profile
+header does not record search depth. These samples rank hot functions for
+their respective workloads; they do not prove a speedup. Retest with
+repeatable perft and fixed-position or fixed-node searches before keeping
+optimizations.
 
 Original flat self-sample attribution, before incremental board-state updates:
 
@@ -43,7 +43,8 @@ updates and before attack/evaluation changes:
 | `chess_make` / `chess_unmake` | 3.70% / 1.59% | Incremental state maintenance. |
 | `search_stopped` | 0.25% | Still not a priority. |
 
-Flat self-sample attribution in the latest profile:
+Flat self-sample attribution in the previous profile, captured before the
+sliding-attack lookup, evaluator, and move-generation optimizations:
 
 | Symbol | Samples |
 | --- | ---: |
@@ -59,15 +60,14 @@ Flat self-sample attribution in the latest profile:
 | `__popcountdi2` | 1.90% |
 | `chess_unmake` | 1.86% |
 
-The latest call graph makes the priority clearer: `eval_position` has 63.83%
-inclusive samples, with `slider_attacks_from` at 46.34%, `chess_generate_legal`
-at 25.46%, and `chess_make` at 16.67%. `eval_position` therefore includes much
-of the ray cost from mobility and king safety, while separate slider calls show
-that attack generation is still a major standalone cost.
+The previous call graph attributed 63.83% inclusive samples to `eval_position`,
+46.34% to `slider_attacks_from`, 25.46% to `chess_generate_legal`, and 16.67%
+to `chess_make`. The new profile below reflects the lookup, evaluator, and
+move-generation optimizations added since that capture.
 
-## Profile-guided follow-ups
+## Sequential optimization benchmarks
 
-## Implemented 2026-12-13: lookup, evaluator, and move-generation steps
+### Implemented 2026-12-13: lookup, evaluator, and move-generation steps
 
 The following changes were implemented and benchmarked one at a time using
 `make benchmark BENCHMARK_DEPTH=7` on the 32-position fixed-depth suite. The
@@ -100,156 +100,91 @@ Implementation details:
   destinations come directly from the precomputed attack tables and are filtered
   against friendly occupancy.
 
-The latest profile changes the top priority ranking:
+## Latest profile: 2026-12-13 13:28
 
-1. **Use a faster sliding-attack lookup for the current ray bottleneck.**
-   `slider_attacks_from` is 31.70% of flat samples and 46.34% inclusive. The
-   portable ray implementation is correct, but its eight-ray loop and
-   nearest-blocker logic should now be compared against a precomputed
-   fixed-size lookup or magic indexing. Keep the portable ray path as fallback
-   and test every blocker subset plus fixed-position throughput before
-   enabling an architecture-specific implementation. A 3.87% flat sample cost
-   for `chess_attack_map` and 4.97% for `piece_attacks_from` make duplicate
-   attack generation another reason to benchmark lookup alternatives together,
-   not as isolated microbenchmarks.
+| Symbol | Self samples | Inclusive samples |
+| --- | ---: | ---: |
+| `eval_position` | 38.21% | 60.40% |
+| `chess_generate_legal` | 5.50% | 25.00% |
+| `chess_make` | 8.52% | 19.61% |
+| `slider_attacks_from` | 8.87% | 16.85% |
+| `__popcountdi2` | 4.76% | 15.09% |
+| `chess_attack_map` | 4.78% | 11.12% |
+| `piece_attacks_from` | 7.12% | 9.85% |
+| `set_hashed_piece` | 4.52% | 9.81% |
+| `chess_square_attacked` | 3.14% | 9.57% |
+| `chess_unmake` | 2.39% | 3.60% |
+| `search_stopped` | 0.51% | 1.01% |
 
-2. **Reduce repeated evaluator work rather than chase low-level ray details
-   first.** `eval_position` is 32.07% flat and 63.83% inclusive. Its mobility
-   loop calls slider attacks repeatedly, and king-safety code separately builds
-   white/black attack maps. Preserve the evaluation scores while reducing
-   redundant occupancy, friendly-piece, and attack-map calculations. The first
-   candidates are a reusable attack map for the evaluator, a cached friendly
-   occupancy set, and avoiding passed-pawn or mobility work when the relevant
-   weight is zero. Profile fixed positions after each change; one combined
-   semantic-preserving change is preferable to several unmeasured variants.
+These are sample percentages, not wall-time shares; inclusive rows overlap and
+must not be added. In particular, evaluator inclusive samples include its
+callees. The profile has no lost samples, but its depth/workload parameters are
+not recorded in the header, so duration and percentages are not a controlled
+before/after benchmark.
 
-3. **Attack make/unmake and legal-move filtering next.** `chess_generate_legal`
-   is 5.62% flat and 25.46% inclusive, while `chess_make` and `set_hashed_piece`
-   are 5.57% and 2.85%. Preserve `make`/`unmake` state restoration and verify
-   published perft counts. The main candidates are faster check/pin filtering,
-   source-piece bitboard iteration for pseudo-legal generation, and avoiding
-   repeated Zobrist/hash work on moves that do not change relevant state.
-   These changes should follow the ray/evaluator work unless a controlled
-   benchmark shows a larger benefit.
+1. **Continue reducing evaluator work while preserving scores.**
+   `eval_position` is 38.21% self and 60.40% inclusive; `chess_attack_map` and
+   `piece_attacks_from` are also prominent callees. Passed-pawn detection
+   contributes about 4.24% inclusive samples in the call graph. Candidates
+   include replacing repeated mailbox scans in `is_passed_pawn` with exact
+   pawn-bitboard span tests, and reducing repeated per-piece attack work in
+   mobility and king-safety evaluation. Preserve golden evaluation scores and
+   profile by position type, since quiet openings and sparse endings exercise
+   different evaluator paths.
 
-4. **Do not treat the latest ray or evaluation rework as an Elo win.** The
-   recorded tournament run against Stockfish 1635 showed no significant Elo
-   difference after the rework. Therefore, this update ranks implementation
-   candidates by profile evidence, not expected strength. Any optimization
-   should pass perft, state restoration, deterministic fixed-position search,
-   and a repeatable benchmark before it is retained.
+2. **Optimize population count as a focused evaluator improvement.**
+   `__popcountdi2` accounts for 4.76% self and 15.09% inclusive samples.
+   Annotation shows the software bit-twiddling implementation instead of a
+   hardware `POPCNT` instruction. The Ryzen 7 7700X supports hardware
+   population count, so compare a runtime-dispatched `POPCNT` helper against
+   the portable fallback. Avoid compiling the entire generic binary with
+   `-mpopcnt` unless the supported CPU baseline is intentionally narrowed.
+   Test the fallback and hardware paths, then benchmark fixed positions.
 
-5. **Incrementally maintain derived board state (implemented; profiled
-   bottleneck).** [`chess_make`](../src/engine/chess.c#L376) and
-   [`chess_unmake`](../src/engine/chess.c#L427) now update piece bitboards for
-   only the changed squares; make also updates
-   piece, side, castling, and en-passant Zobrist keys incrementally, while
-   unmake restores the saved hash. The previous full rebuild in
-   [`chess_recompute_derived_state`](../src/engine/chess.c#L128) accounted for
-   50.97% of baseline sampled cycles and remains available as a test oracle.
-   The depth-7, 32-position suite measured 1,136,836 average NPS after the
-   change, versus 473,109 in the saved pre-change run (about 2.4x). This is one
-   run per version, so repeat measurements before treating the ratio as
-   definitive. Regression checks compare incremental bitboards/hash against
-   the full rebuild and verify exact unmake restoration for captures,
-   en-passant, castling, promotions, and pawn double moves.
+3. **Optimize legal filtering and make/unmake next.** `chess_generate_legal`
+   is 25.00% inclusive and `chess_make` is 19.61%; `set_hashed_piece` and
+   `chess_unmake` remain measurable. Source-piece bitboard iteration and
+   table-based slider move generation are already implemented, so the next
+   candidate is check/pin-aware legality filtering that avoids making every
+   pseudo-legal move. Preserve king, en-passant, and discovered-check behavior;
+   verify published perft counts and exact make/unmake restoration.
 
-6. **Reduce make/unmake overhead in legal-move filtering.**
-   [`chess_generate_legal`](../src/engine/chess.c#L589) still generates all
-   pseudo-legal moves, makes each, tests check, and unmakes it. Its refreshed
-   self-sample count was 4.67%, so check/pin masks remain a later candidate.
-   Preserve special handling for en-passant discovered checks and king moves,
-   and verify against the existing perft positions.
+4. **Keep the slider lookup, but measure its dispatch overhead.**
+   Sliding attacks have dropped from 31.70% self in the pre-lookup profile to
+   8.87% self here, so replacing the lookup tables wholesale is no longer the
+   first priority. `slider_attacks_from` still costs 16.85% inclusive. Its
+   current BMI2 path checks CPU support on each call; resolve that dispatch
+   once, then compare against the existing implementation on the supported
+   CPU. Retain the portable fallback and blocker-subset tests.
 
-7. **Precompute and share attack data (implemented; profiled).**
-   [`chess_piece_attacks`](../src/engine/chess.c#L332) and
-   [`chess_attack_map`](../src/engine/chess.c#L339) share precomputed pawn,
-   knight, king, and directional-ray masks. `Board.occupied` is maintained
-   alongside piece bitboards, and [`slider_attacks_from`](../src/engine/chess.c#L299)
-   now finds the nearest blocker with a bit scan instead of walking mailbox
-   squares. Legal attack queries in
-   [`chess_square_attacked`](../src/engine/chess.c#L353), mobility, and king
-   safety reuse this path. Tests compare all blocker subsets along every ray
-   against the previous mailbox algorithm, and retain attack-map, perft, and
-   make/unmake checks. The depth-7, 32-position benchmark measured 1,501,135
-   average NPS, versus 1,254,077 before this ray change (about 19.7% faster;
-   one run per version). A depth-8 follow-up profile captured 3,373 samples
-   over 33.9 seconds, with `slider_attacks_from` at 32.44% and `eval_position`
-   at 33.56%. The earlier profile's search depth is unavailable, so those
-   percentages are not a controlled before/after comparison. If slider rays
-   remain the next target, compare a magic-bitboard lookup path against this
-   portable implementation before considering a BMI2-specific path.
+5. **Keep move-order scoring as a secondary search candidate.** The move loop
+   still scores candidate moves repeatedly; the profile attributes about
+   3.24% inclusive samples to `move_score`. Precompute scores once per node or
+   use staged ordering after the higher-cost work above. Compare fixed node
+   counts as well as NPS, since better ordering can change node counts.
 
-8. **Precompute piece-square values (implemented; profiled).**
-   [`eval_position`](../src/engine/eval.c#L162) reads both phase values from a
-   table initialized once from [`piece_square_value`](../src/engine/eval.c#L53).
-   Golden evaluation-score tests cover representative middlegame/endgame
-   positions and both sides to move. The post-change depth-7, 32-position
-   benchmark measured 1,254,077 average NPS, versus 1,136,836 before the attack
-   and piece-square changes (about 10% faster; one run per version). A short
-   follow-up profile had only 206 samples and attributed 39.62% to
-   `slider_attacks_from`; use a longer profile before treating that as the
-   next bottleneck.
+## Previously implemented optimizations
 
-9. **Defer time-polling changes unless another workload justifies them.**
-   [`negamax`](../src/engine/search.c#L82) checks `search_stopped` on recursive
-   entry and after child searches, but it accounts for only 0.14% of sampled
-   cycles here. Amortizing `clock_gettime` calls is unlikely to move this
-   profile meaningfully; preserve stop responsiveness and revisit only if a
-   timed-search profile identifies polling as a bottleneck.
+- Incremental board-state and Zobrist updates removed the old full rebuild,
+  which had accounted for about 50.97% of the original profile. Regression
+  checks compare incremental state with the full rebuild and verify unmake
+  restoration for captures, en-passant, castling, promotions, and pawn doubles.
+- Sliding-attack lookup tables, evaluation occupancy/pawn-bitboard reuse,
+  precomputed piece-square values, and bitboard move-source iteration are now
+  implemented. The sequential depth-7 benchmark results are recorded above.
+  Attack blocker-subset, evaluation-score, perft, and state-restoration tests
+  cover the relevant behavior.
 
-10. **Avoid quadratic repeated move-order scoring.** The move loop in
-   [`negamax`](../src/engine/search.c#L82) selects the next move by scanning
-   the remaining list, and recomputes `move_score` for both candidates on
-   each comparison. Score once per move and use partial selection, or adopt
-   staged ordering (TT move, good captures/promotions, killer/history moves,
-   quiets, losing captures). The current profile does not identify this loop
-   as a top self-time hotspot, so measure before prioritizing it.
+## Lower-priority opportunities and measurement plan
 
-## Lower-risk / measure-first opportunities
-
-11. **Iterate set bits instead of testing all 64 source squares.**
-   [`generate_pseudo`](../src/engine/chess.c#L573) visits every square and
-   filters by piece/color. Iterating the side's piece bitboards with
-   `__builtin_ctzll` and clearing the low bit avoids empty-square checks.
-   Retain the mailbox for cheap occupancy and piece lookups where it remains
-   beneficial.
-
-12. **Use compiler bit-operation intrinsics behind portable wrappers.**
-   The evaluator and search already use `__builtin_ctzll`; define a small
-   `ctz64_nonzero`/population-count interface with a documented nonzero
-   precondition and compiler fallback. `__builtin_popcountll` is useful for
-   material counts, pawn-file masks, and attack sets. On x86-64, BMI2 `PEXT`
-   can index sliding-attack tables, but it should be runtime-dispatched or
-   optional: compiling the whole engine with `-mbmi2` can make the binary
-   fail on older CPUs, and PEXT performance varies by microarchitecture.
-   Compare it with portable lookup tables/magic indexing on the supported
-   target hardware before choosing.
-
-13. **Reduce large board copies where they are on the search path.**
-   `Board` includes a 512-entry history array
-   ([`Board`](../include/chess.h#L14)). The principal-variation extraction in
-   [`search_position`](../src/engine/search.c#L139) copies the whole board for
-   each completed iteration, although only a temporary PV walk needs to be
-   restored. Consider a lightweight position snapshot or a bounded local
-   make/unmake stack for PV extraction. This is likely secondary to per-node
-   move work, so profile it before changing the representation.
-
-14. **Review transposition-table footprint and replacement policy.**
-    The fixed table at [`search.c`](../src/engine/search.c#L21) uses
-    `TTEntry` records with a 64-bit key and several `int` fields. Measure cache
-    misses and TT hit rates before packing fields or changing to small
-    multi-entry clusters. A generation/age policy may improve reuse across
-    iterative searches, but replacement should favor useful depth and preserve
-    key verification.
-
-## Measurement plan
-
-- Add a repeatable perft timing target and report nodes/second for the same
-  FENs and depth, separately from correctness tests.
-- For search, use a small fixed FEN set with fixed depth or node budgets; log
-  nodes, elapsed time, NPS, and completed depth.
-- Capture a baseline before changing data structures or enabling intrinsics.
-  Run `make test` and sanitizer tests after each correctness-sensitive change.
-- Keep generic C11 builds as the baseline. Add architecture-specific paths
-  only when their dispatch and fallback can be tested independently.
+- `search_stopped` is only 0.51% self samples; preserve stop responsiveness
+  rather than optimizing time polling.
+- Board copies during PV extraction and transposition-table footprint are not
+  identified as hotspots here. Measure them before changing representation or
+  replacement policy.
+- After each optimization, run `make test` and repeat the same depth-7 fixed
+  position suite several times. Record nodes, elapsed time, NPS, and completed
+  depth; keep correctness/perft and tournament strength results separate.
+- Keep generic C11 as the baseline and test architecture-specific paths against
+  portable fallbacks. In particular, benchmark hardware `POPCNT` dispatch and
+  BMI2 lookup dispatch independently before retaining either change.
